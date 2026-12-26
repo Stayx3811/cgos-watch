@@ -76,6 +76,15 @@ Tout reste sur votre ordinateur : les identifiants dans `.env`, les offres et la
 
 Le programme reconnaît les offres à leurs liens et cherche le prix dans le texte autour. Si le site change de présentation, une rubrique affichera « aucune offre reconnue » : ouvrez un ticket en décrivant la page, sans y joindre vos identifiants.
 
+## Télécharger sans Git
+
+Le `.zip` de la [dernière version](https://github.com/Stayx3811/cgos-watch/releases/latest) contient tout le projet. Il a été analysé par VirusTotal, sans aucune détection : [voir le rapport](https://www.virustotal.com/gui/file/d4d1f3ec61c74608179870629792d57fee2329278ff8a88f1fd71fbd02599e41).
+
+Le système peut quand même demander une confirmation, car les lanceurs ne sont pas signés :
+
+- Windows : « Informations complémentaires », puis « Exécuter quand même »
+- macOS : ouvrir le Terminal dans le dossier et taper `./lancer.sh`
+
 ## Développement
 
 ```sh
