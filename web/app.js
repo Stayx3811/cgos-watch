@@ -10,12 +10,15 @@ function offre(o) {
   const url = lien(o.url);
   const jour = Date.now() / 1000 - 86400;
   const baisse = o.prix_avant != null && o.prix < o.prix_avant;
-  const marque = o.change_le > jour && baisse ? `<span class="marque baisse">${ic("trending-down")}Baisse</span>`
+  const complet = o.complet ? `<span class="marque pleine">${ic("circle-x")}Complet</span>` : "";
+  const marque = o.retiree ? `<span class="marque pleine">${ic("eye-off")}Retirée du site</span>`
+    : o.libre_le > jour && !o.complet ? `<span class="marque baisse">${ic("plus")}Place libérée</span>`
+    : o.change_le > jour && baisse ? `<span class="marque baisse">${ic("trending-down")}Baisse</span>`
     : o.vue_le > jour && !o.reference ? `<span class="marque">${ic("plus")}Nouvelle</span>` : "";
-  const texte = o.texte.replace(o.titre, "").replace(/(voir l.offre|voir|réserver)$/i, "")
+  const texte = (o.texte.startsWith(o.titre) ? o.texte.slice(o.titre.length) : o.texte).replace(/(voir l.offre|voir|réserver)$/i, "")
     .replace(/(à partir de|dès)?\s*\d[\d\s.,]*(€|EUR\b|euros?\b)/gi, " ").trim();
   return `<li data-cle="${h(o.cle)}"><div>
-      <h3>${url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${h(o.titre)}</a>` : h(o.titre)}${marque}</h3>
+      <h3>${url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${h(o.titre)}</a>` : h(o.titre)}${complet}${marque}</h3>
       <p class="texte">${h(texte.slice(0, 220))}</p>
       <p class="infos">${h(o.rubrique)} · vue la première fois ${ilya(o.vue_le)}</p>
     </div><div class="prix"><b>${euros(o.prix)}</b>${o.prix_avant != null ? `<s>${euros(o.prix_avant)}</s>` : ""}
@@ -29,7 +32,7 @@ async function chargerOffres() {
   const champs = new URLSearchParams(new FormData($("#filtres")));
   champs.set("limite", limite);
   const { total, offres } = await lire(`/api/offres?${champs}`);
-  const filtre = ["texte", "rubrique", "gardees"].some((c) => champs.get(c));
+  const filtre = ["texte", "rubrique", "gardees", "libres"].some((c) => champs.get(c));
   $("#compte").textContent = total ? `${nombre(total)} offre${total > 1 ? "s" : ""}` : "";
   $("#offres").innerHTML = offres.length ? offres.map(offre).join("")
     : `<div class="vide"><h2>${filtre ? "Aucune offre avec ces filtres" : "Aucune offre pour l'instant"}</h2><p>${filtre ? "Élargissez la recherche." : rubriques.length ? "Cliquez sur « Lire maintenant » pour une première lecture." : "Ajoutez une rubrique : connectez-vous au site dans un autre onglet, réglez les filtres, puis copiez l'adresse de la page de résultats."}</p></div>`;
@@ -61,7 +64,7 @@ async function chargerEtat() {
   marche.innerHTML = actif ? `${ic("square")}Arrêter` : `${ic("play")}Surveiller`;
   marche.classList.toggle("plein", !actif);
   $("#passage").disabled = e.en_cours;
-  for (const c of ["total", "nouvelles", "baisses", "gardees"]) $(`#c-${c}`).textContent = nombre(e[c]);
+  for (const c of ["total", "libres", "nouvelles", "baisses"]) $(`#c-${c}`).textContent = nombre(e[c]);
   $("#c-dernier").textContent = ilya(e.dernier);
   $("#canaux").innerHTML = [["Discord", "discord"], ["Téléphone (ntfy)", "ntfy"], ["Mail", "mail"]]
     .map(([nom, c]) => `<li><span>${nom}</span>${e.canaux[c] ? etat("bon", "configuré") : etat("neutre", "non configuré")}</li>`).join("");
@@ -71,7 +74,7 @@ async function chargerEtat() {
   if (enBas) journal.scrollTop = journal.scrollHeight;
   rubriques = e.rubriques;
   dessinerRubriques(e.derniers);
-  const nouvelle = JSON.stringify([e.dernier, e.total, e.nouvelles, e.baisses]);
+  const nouvelle = JSON.stringify([e.dernier, e.total, e.libres, e.nouvelles, e.baisses]);
   if (nouvelle !== signature) { signature = nouvelle; await chargerOffres(); }
 }
 

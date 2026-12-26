@@ -1,7 +1,7 @@
 .pages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); gap: 28px; padding: 20px var(--marge) 60px; align-items: start; }
 .filtres { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
-.filtres .champ { flex: 0 1 170px; }
-.filtres .large { flex: 1 1 220px; }
+.filtres .champ { flex: 0 1 145px; }
+.filtres .large { flex: 1 1 160px; }
 .filtres .coche { min-height: 38px; font-size: .92rem; }
 #compte { margin: 12px 0 0; }
 
@@ -12,6 +12,7 @@
 .offres h3 a:hover { text-decoration: underline; text-decoration-color: var(--citron); text-underline-offset: 3px; }
 .offres .marque { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; font: 500 .82rem var(--texte-police, Inter, sans-serif); color: var(--citron); white-space: nowrap; }
 .offres .marque.baisse { color: var(--bon); }
+.offres .marque.pleine { color: var(--texte-3); }
 .offres .texte { color: var(--texte-2); font-size: .92rem; margin-top: 3px; max-width: 72ch; }
 .offres .infos { color: var(--texte-3); font-size: .86rem; margin-top: 4px; }
 .prix { text-align: right; }

@@ -1,10 +1,12 @@
 """Lecture du site : une session, une page à la fois, aucune réservation.
 
-Le programme reste plus léger qu'un visiteur : la session est réutilisée, seul
-le HTML est demandé, et une page inchangée n'est pas renvoyée par le serveur.
+Les pages de résultats du site sont vides à l'ouverture : elles rappellent
+ensuite la même adresse avec « json=true » pour recevoir les offres. Le
+programme fait cette seule demande, sans images ni scripts.
 """
 from __future__ import annotations
 
+import html
 import json
 import logging
 import os
@@ -44,8 +46,10 @@ class Offre:
     url: str
     prix: float | None
     texte: str
+    complet: bool = False
 
 
+MOIS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre")
 # Adresses de détail relevées dans le code du site.
 MOTIFS_OFFRE = (
     re.compile(r"/recherche/offre-selectionne\b.*\bproduit=", re.I),
@@ -58,7 +62,7 @@ MOTIF_CARTE = re.compile(r"card|offre|item|produit|result|tile|vignette", re.I)
 MOTIF_BOUTON = re.compile(
     r"^(voir|voir l.offre|voir le s[eé]jour|voir plus|d[eé]tails?|en savoir plus|r[eé]server|je r[eé]serve|"
     r"plus d.infos?|d[eé]couvrir|consulter|suivant|pr[eé]c[eé]dent|[+<>«»]|\d+)$", re.I)
-SANS_INTERET = {"page", "tri", "sort", "order", "_token", "utm_source", "utm_medium", "utm_campaign"}
+SANS_INTERET = {"page", "json", "tri", "sort", "order", "_token", "utm_source", "utm_medium", "utm_campaign"}
 
 
 def nombre(texte: str) -> float | None:
@@ -112,8 +116,47 @@ def _titre(lien, carte) -> str:
     return "Offre sans titre"
 
 
+def _net(valeur) -> str:
+    """Texte lisible : le site code ses textes pour le HTML, parfois deux fois."""
+    sans_balises = re.sub(r"<[^>]*>", " ", html.unescape(str(valeur or "")))
+    return re.sub(r"\s+", " ", html.unescape(sans_balises)).strip()
+
+
+def _sejour(o: dict, page: str) -> Offre:
+    url = urljoin(page, f"/recherche/offre-selectionne?produit={o['id']}")
+    lieu = ", ".join(filter(None, [*(_net(v.get("nom")) for v in o.get("villes") or []), _net((o.get("region") or {}).get("nom"))]))
+    mois = ", ".join(MOIS[int(m) - 1] for m in o.get("periode") or [] if str(m).isdigit() and 1 <= int(m) <= 12)
+    details = [_net(o.get("soustitre_offre")), lieu, _net(o.get("duree")), mois, _net(o.get("descriptif"))]
+    return Offre(cle(url), _net(o.get("titre_offre"))[:200] or "Offre sans titre", url, nombre(str(o.get("prix") or "")) or None,
+                 " · ".join(filter(None, details))[:600], str(o.get("complet")) in ("1", "True"))
+
+
+def _voyagiste(o: dict, page: str) -> Offre:
+    """« Libre évasion » liste des voyagistes et leur remise, sans prix."""
+    url = urljoin(page, f"/recherche/libre-evasion?voyagiste={o['id']}")
+    remise = _net(o.get("reduction_max")).lstrip("-")
+    details = [f"remise jusqu'à {remise}" if remise else "", _net(o.get("presentation_LE"))]
+    return Offre(cle(url), _net(o.get("nom_TO"))[:200] or "Voyagiste sans nom", url, None, " · ".join(filter(None, details))[:600])
+
+
+def lire_offres(texte: str, page: str) -> tuple[list[Offre], int | None]:
+    """Offres d'une réponse du site, et numéro de la dernière page.
+
+    Ce numéro vaut None si la réponse n'est pas la liste attendue.
+    """
+    try:
+        recu = json.loads(texte)
+    except ValueError:
+        return extraire(texte, page), None
+    lignes = recu.get("data") if isinstance(recu, dict) else None
+    if not isinstance(lignes, list):
+        return [], None
+    offres = [_voyagiste(o, page) if "nom_TO" in o else _sejour(o, page) for o in lignes if isinstance(o, dict) and o.get("id")]
+    return offres, max(1, int(recu.get("last_page") or 1))
+
+
 def extraire(html: str, page: str) -> list[Offre]:
-    """Offres d'une page de résultats.
+    """Offres d'une page HTML, si le site cesse de répondre en JSON.
 
     On part des liens de détail, plus stables que la mise en page, et on
     remonte au bloc qui les entoure pour le titre et le prix.
@@ -124,6 +167,8 @@ def extraire(html: str, page: str) -> list[Offre]:
     for lien in soupe.find_all("a", href=True):
         url = urljoin(page, lien["href"].strip())
         if urlparse(url).netloc != hote or not any(m.search(url) for m in MOTIFS_OFFRE):
+            continue
+        if urlparse(url).path.startswith("/_files/"):  # brochures et conditions en PDF
             continue
         k = cle(url)
         # La page de résultats ressemble elle-même à une offre : ses liens de
@@ -138,10 +183,12 @@ def extraire(html: str, page: str) -> list[Offre]:
 
 
 def page_n(url: str, n: int) -> str:
-    if n <= 1:
-        return url
+    """Adresse à demander pour la page n d'une rubrique."""
     u = urlparse(url)
-    return urlunparse(u._replace(query=urlencode([(k, v) for k, v in parse_qsl(u.query) if k != "page"] + [("page", str(n))])))
+    champs = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k not in ("page", "json")] + [("page", str(n))]
+    if u.path.startswith("/recherche/"):
+        champs.append(("json", "true"))
+    return urlunparse(u._replace(query=urlencode(champs)))
 
 
 # --- Session --------------------------------------------------------------
@@ -167,7 +214,8 @@ def _motif(avant: str, apres: str) -> str:
 
 class Session:
     def __init__(self, numero: str, code: str, dossier: Path, *, site: str = SITE):
-        self.site, self.numero, self.code = site.rstrip("/"), numero, code
+        self.site, self.code = site.rstrip("/"), code
+        self.numero = re.sub(r"\s", "", numero).upper()
         self.cookies = dossier / "session.json"
         self.verrou = dossier / "CONNEXION_REFUSEE"
         self.http = requests.Session()
@@ -204,6 +252,10 @@ class Session:
     def connecter(self) -> None:
         """Une seule tentative. Un refus pose un verrou, car répéter un mauvais
         code est le meilleur moyen de faire bloquer un compte."""
+        if self.site == SITE and re.fullmatch(r"\d{6}", self.code):
+            # Confusion facile, et chaque refus compte : on n'envoie rien.
+            raise ConnexionRefusee("CGOS_CODE_PIN contient 6 chiffres, comme le mot de passe de l'espace agent. Il faut le code "
+                                   "d'accès prestataires, à 4 chiffres : espace agent, rubrique « Mes services en ligne ».")
         if self.verrou.exists():
             raise ConnexionRefusee(self.verrou.read_text(encoding="utf-8").strip())
         if not self.numero or not self.code:
@@ -223,7 +275,7 @@ class Session:
             raise Ralentir(f"HTTP {reponse.status_code} à la connexion")
         if reponse.status_code >= 400 or self._sur_connexion(reponse.url):
             motif = _motif(page.text, reponse.text) or (
-                "aucune raison donnée. Essayez les mêmes identifiants dans votre navigateur."
+                "aucune raison donnée. Vérifiez le code d'accès prestataires, à 4 chiffres et à changer tous les 6 mois."
                 if reponse.status_code < 400 else f"HTTP {reponse.status_code}")
             self.verrou.parent.mkdir(parents=True, exist_ok=True)
             self.verrou.write_text(f"Connexion refusée par le site : {motif}", encoding="utf-8")
@@ -247,7 +299,7 @@ class Session:
         return r.text
 
     def lire(self, url: str) -> str | None:
-        """HTML de la page, ou None si elle n'a pas changé depuis la dernière fois."""
+        """Réponse du site, ou None si elle n'a pas changé depuis la dernière fois."""
         if not self.http.cookies:
             self.connecter()
         try:

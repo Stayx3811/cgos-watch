@@ -14,14 +14,17 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS offres (
     cle TEXT PRIMARY KEY, rubrique TEXT NOT NULL, titre TEXT NOT NULL, url TEXT NOT NULL,
     prix REAL, prix_avant REAL, texte TEXT NOT NULL, vue_le REAL NOT NULL, revue_le REAL NOT NULL,
-    change_le REAL, reference INTEGER NOT NULL, gardee INTEGER NOT NULL DEFAULT 0, masquee INTEGER NOT NULL DEFAULT 0
+    change_le REAL, reference INTEGER NOT NULL, gardee INTEGER NOT NULL DEFAULT 0, masquee INTEGER NOT NULL DEFAULT 0,
+    complet INTEGER NOT NULL DEFAULT 0, libre_le REAL, retiree INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS i_offres_vue ON offres(vue_le);
 CREATE TABLE IF NOT EXISTS passages (
     id INTEGER PRIMARY KEY, le REAL NOT NULL, rubrique TEXT NOT NULL, offres INTEGER, nouvelles INTEGER, note TEXT NOT NULL
 );
 """
-TRIS = {"recent": "MAX(vue_le, COALESCE(change_le, 0)) DESC", "prix": "prix IS NULL, prix ASC", "titre": "titre COLLATE NOCASE"}
+# Colonnes arrivées après la version 1.0.
+_AJOUTS = {"complet": "INTEGER NOT NULL DEFAULT 0", "libre_le": "REAL", "retiree": "INTEGER NOT NULL DEFAULT 0"}
+TRIS = {"recent": "MAX(vue_le, COALESCE(change_le, 0), COALESCE(libre_le, 0)) DESC, complet", "prix": "prix IS NULL, prix ASC", "titre": "titre COLLATE NOCASE"}
 
 
 class Suivi:
@@ -32,6 +35,10 @@ class Suivi:
         with self._base() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
+            presentes = {c["name"] for c in db.execute("PRAGMA table_info(offres)")}
+            for nom, genre in _AJOUTS.items():
+                if nom not in presentes:
+                    db.execute(f"ALTER TABLE offres ADD COLUMN {nom} {genre}")
 
     def _base(self) -> "_Base":
         return _Base(self.chemin)
@@ -80,35 +87,48 @@ class Suivi:
     # --- Offres -----------------------------------------------------------
 
     def connait(self, rubrique: str) -> bool:
-        """Faux tant qu'aucune offre de cette rubrique n'a été enregistrée."""
+        """Vrai dès que la rubrique a été lue une fois.
+
+        Les passages comptent aussi : une offre présente dans deux rubriques
+        n'est rangée que dans la première, et une rubrique peut être vide.
+        """
         with self._base() as db:
-            return db.execute("SELECT 1 FROM offres WHERE rubrique=? LIMIT 1", (rubrique,)).fetchone() is not None
+            return db.execute("SELECT 1 FROM offres WHERE rubrique=? UNION SELECT 1 FROM passages WHERE rubrique=? AND offres IS NOT NULL",
+                              (rubrique, rubrique)).fetchone() is not None
 
-    def comparer(self, rubrique: str, offres: list[Offre], *, reference: bool) -> tuple[list[Offre], list[tuple[Offre, float]]]:
-        """Enregistre les offres vues. Renvoie (nouvelles, [(offre, ancien prix)]).
+    def comparer(self, rubrique: str, offres: list[Offre], *, reference: bool, entiere: bool = False
+                 ) -> tuple[list[Offre], list[tuple[Offre, float]], list[Offre]]:
+        """Enregistre les offres vues. Renvoie (nouvelles, [(offre, ancien prix)], places libérées).
 
-        Seuls le prix et le nom comptent : un texte d'ambiance modifié n'est
-        pas un changement.
+        Seuls le prix et les places comptent : un texte d'ambiance modifié
+        n'est pas un changement. entiere : toutes les pages ont été lues, une
+        offre absente a donc été retirée du site.
         """
         maintenant = time.time()
-        nouvelles, changees = [], []
+        nouvelles, changees, liberees = [], [], []
         with self._base() as db:
             for o in offres:
-                avant = db.execute("SELECT prix FROM offres WHERE cle=?", (o.cle,)).fetchone()
+                avant = db.execute("SELECT prix, complet FROM offres WHERE cle=?", (o.cle,)).fetchone()
                 if avant is None:
-                    db.execute("INSERT INTO offres (cle, rubrique, titre, url, prix, texte, vue_le, revue_le, reference)"
-                               " VALUES (?,?,?,?,?,?,?,?,?)",
-                               (o.cle, rubrique, o.titre, o.url, o.prix, o.texte, maintenant, maintenant, int(reference)))
+                    db.execute("INSERT INTO offres (cle, rubrique, titre, url, prix, texte, vue_le, revue_le, reference, complet)"
+                               " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                               (o.cle, rubrique, o.titre, o.url, o.prix, o.texte, maintenant, maintenant, int(reference), int(o.complet)))
                     nouvelles.append(o)
                     continue
-                db.execute("UPDATE offres SET titre=?, url=?, texte=?, revue_le=? WHERE cle=?",
-                           (o.titre, o.url, o.texte, maintenant, o.cle))
+                db.execute("UPDATE offres SET titre=?, url=?, texte=?, revue_le=?, complet=?,"
+                           " rubrique=CASE retiree WHEN 1 THEN ? ELSE rubrique END, retiree=0 WHERE cle=?",
+                           (o.titre, o.url, o.texte, maintenant, int(o.complet), rubrique, o.cle))
+                if avant["complet"] and not o.complet:
+                    db.execute("UPDATE offres SET libre_le=? WHERE cle=?", (maintenant, o.cle))
+                    liberees.append(o)
                 if o.prix is not None and o.prix != avant["prix"]:
                     db.execute("UPDATE offres SET prix=?, prix_avant=?, change_le=? WHERE cle=?",
                                (o.prix, avant["prix"], maintenant, o.cle))
                     if avant["prix"] is not None:
                         changees.append((o, avant["prix"]))
-        return nouvelles, changees
+            if entiere:
+                db.execute("UPDATE offres SET retiree=1 WHERE rubrique=? AND revue_le<?", (rubrique, maintenant))
+        return nouvelles, changees, liberees
 
     def noter(self, rubrique: str, offres: int | None, nouvelles: int, note: str) -> None:
         with self._base() as db:
@@ -116,13 +136,15 @@ class Suivi:
                        (time.time(), rubrique, offres, nouvelles, note))
             db.execute("DELETE FROM passages WHERE le<?", (time.time() - 30 * 86400,))
 
-    def offres(self, *, tri: str, rubrique: str, texte: str, gardees: bool, limite: int) -> dict:
-        ou, valeurs = ["masquee=0"], []
+    def offres(self, *, tri: str, rubrique: str, texte: str, gardees: bool, limite: int, libres: bool = False) -> dict:
+        ou, valeurs = ["masquee=0", "(retiree=0 OR gardee=1)"], []
         if rubrique:
             ou.append("rubrique=?")
             valeurs.append(rubrique)
         if gardees:
             ou.append("gardee=1")
+        if libres:
+            ou.append("complet=0 AND retiree=0")
         for mot in texte.split()[:6]:
             ou.append("(titre LIKE ? ESCAPE '\\' OR texte LIKE ? ESCAPE '\\')")
             valeurs += ["%" + mot.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"] * 2
@@ -142,13 +164,14 @@ class Suivi:
     def resume(self) -> dict:
         jour = time.time() - 86400
         with self._base() as db:
-            total, nouvelles, baisses, gardees = db.execute(
-                "SELECT COUNT(*), COALESCE(SUM(vue_le>=? AND reference=0),0),"
-                " COALESCE(SUM(change_le>=? AND prix<prix_avant),0), COALESCE(SUM(gardee),0) FROM offres WHERE masquee=0",
-                (jour, jour)).fetchone()
+            total, libres, nouvelles, baisses, places = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(complet=0),0), COALESCE(SUM(vue_le>=? AND reference=0),0),"
+                " COALESCE(SUM(change_le>=? AND prix<prix_avant),0), COALESCE(SUM(libre_le>=? AND complet=0),0)"
+                " FROM offres WHERE masquee=0 AND retiree=0",
+                (jour, jour, jour)).fetchone()
             derniers = {l["rubrique"]: dict(l) for l in db.execute(
                 "SELECT rubrique, le, offres, nouvelles, note FROM passages WHERE id IN (SELECT MAX(id) FROM passages GROUP BY rubrique)")}
-        return {"total": total, "nouvelles": nouvelles, "baisses": baisses, "gardees": gardees, "derniers": derniers}
+        return {"total": total, "nouvelles": nouvelles, "baisses": baisses, "libres": libres, "places": places, "derniers": derniers}
 
 
 class _Base:

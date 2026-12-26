@@ -85,7 +85,7 @@ def construire(cfg: dict, dossier: Path, *, demo: FauxSite | None = None) -> tup
         except ValueError:
             raise Erreur("Filtre illisible.") from None
         return suivi.offres(tri=a.get("tri", "recent"), rubrique=a.get("rubrique", ""), texte=a.get("texte", ""),
-                            gardees=a.get("gardees") == "1", limite=limite)
+                            gardees=a.get("gardees") == "1", libres=a.get("libres") == "1", limite=limite)
 
     def verifier() -> None:
         if not suivi.rubriques():

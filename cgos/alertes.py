@@ -48,12 +48,14 @@ def envoyer(titre: str, lignes: list[tuple[str, str, str]]) -> dict[str, bool]:
     return resultats
 
 
-def offres(rubrique: str, nouvelles: list[Offre], baisses: list[tuple[Offre, float]]) -> dict[str, bool]:
-    lignes = [(o.titre, f"Nouvelle offre, {euros(o.prix)}", o.url) for o in nouvelles]
+def offres(rubrique: str, nouvelles: list[Offre], baisses: list[tuple[Offre, float]], liberees: list[Offre]) -> dict[str, bool]:
+    lignes = [(o.titre, f"Place libérée, {euros(o.prix)}", o.url) for o in liberees]
+    lignes += [(o.titre, f"Nouvelle offre, {euros(o.prix)}", o.url) for o in nouvelles]
     lignes += [(o.titre, f"Baisse : {euros(avant)} puis {euros(o.prix)}", o.url) for o, avant in baisses]
     if not lignes:
         return {}
-    bilan = [f"{len(l)} {mot}{'s' if len(l) > 1 else ''}" for l, mot in ((nouvelles, "nouvelle"), (baisses, "baisse")) if l]
+    bilan = [f"{len(l)} {plusieurs if len(l) > 1 else une}" for l, une, plusieurs in (
+        (liberees, "place libérée", "places libérées"), (nouvelles, "nouvelle", "nouvelles"), (baisses, "baisse", "baisses")) if l]
     return envoyer(f"{rubrique} : {', '.join(bilan)}", lignes)
 
 

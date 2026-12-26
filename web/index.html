@@ -21,13 +21,13 @@
   </div>
 </header>
 <p class="annonce" id="demo" hidden><i data-ic="flask-conical"></i><span>Démonstration : le site, les offres et les prix sont inventés, et le temps passe quarante fois plus vite. Pour le vrai site, remplissez <code>.env</code> et relancez sans <code>--demo</code>.</span></p>
-<p class="annonce" id="manque" hidden><i data-ic="triangle-alert"></i><span>Il manque vos identifiants : remplissez <code>CGOS_NUMERO_USAGER</code> et <code>CGOS_CODE_PIN</code> dans le fichier <code>.env</code>, puis relancez.</span></p>
+<p class="annonce" id="manque" hidden><i data-ic="triangle-alert"></i><span>Il manque vos identifiants : remplissez <code>CGOS_NUMERO_USAGER</code> et <code>CGOS_CODE_PIN</code> dans le fichier <code>.env</code>, puis relancez. Le second est le code d'accès prestataires, à 4 chiffres.</span></p>
 
 <dl class="bandeau">
   <div><dt>Offres suivies</dt><dd class="valeur" id="c-total">–</dd></div>
+  <div><dt>Avec des places</dt><dd class="valeur" id="c-libres">–</dd></div>
   <div><dt>Nouvelles, 24 h</dt><dd class="valeur" id="c-nouvelles">–</dd></div>
   <div><dt>Baisses de prix, 24 h</dt><dd class="valeur" id="c-baisses">–</dd></div>
-  <div><dt>Gardées</dt><dd class="valeur" id="c-gardees">–</dd></div>
   <div><dt>Dernière lecture</dt><dd class="valeur" id="c-dernier">–</dd></div>
 </dl>
 
@@ -38,6 +38,7 @@
       <label class="champ large">Chercher<input type="search" name="texte" placeholder="mer, Savoie, juillet" autocomplete="off"></label>
       <label class="champ">Rubrique<select name="rubrique"><option value="">Toutes</option></select></label>
       <label class="champ">Trier par<select name="tri"><option value="recent">Plus récentes</option><option value="prix">Prix</option><option value="titre">Nom</option></select></label>
+      <label class="coche"><input type="checkbox" name="libres" value="1">Avec des places</label>
       <label class="coche"><input type="checkbox" name="gardees" value="1">Gardées</label>
     </form>
     <p class="discret" id="compte" role="status"></p>
@@ -50,7 +51,7 @@
       <header><h2 id="t-rubriques">Rubriques</h2></header>
       <ul class="rubriques" id="rubriques"></ul>
       <form id="ajout" class="ajout">
-        <label class="champ large">Nom<input name="nom" required maxlength="60" placeholder="Prix réduits" autocomplete="off"></label>
+        <label class="champ large">Nom<input name="nom" required maxlength="60" placeholder="Prix mini" autocomplete="off"></label>
         <label class="champ large">Adresse de la page de résultats<input name="url" required placeholder="https://vacances.cgos.info/recherche/..." autocomplete="off"></label>
         <label class="champ">Toutes les (min)<input name="minutes" type="number" min="5" max="1440" value="10" required></label>
         <button class="bouton" type="submit"><i data-ic="plus"></i>Ajouter</button>

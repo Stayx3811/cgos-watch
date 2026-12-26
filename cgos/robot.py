@@ -10,7 +10,7 @@ from datetime import datetime, time as heure
 import requests
 
 from . import alertes
-from .site import ConnexionRefusee, Ralentir, Session, extraire, page_n
+from .site import ConnexionRefusee, Ralentir, Session, lire_offres, page_n
 from .suivi import Suivi
 
 log = logging.getLogger("cgos")
@@ -31,13 +31,14 @@ class Robot:
         self.suivi, self.ouvrir, self.pause, self.avertir = suivi, ouvrir, pause, avertir
         self.debut, self.fin = _heure(r.get("de", "07:00"), heure(7)), _heure(r.get("a", "23:00"), heure(23))
         self.nuit = max(5, int(r.get("nuit_minutes", 30))) * 60
-        self.pages = max(1, min(10, int(r.get("pages", 1))))
+        self.pages = max(1, min(20, int(r.get("pages", 10))))
         self.acceleration = 1.0
         self.actif = self.en_cours = self.bloque = False
         self.erreur = ""
         self.dernier: float | None = None
         self.prochain: float | None = None
         self._echeances: dict[str, float] = {}
+        self._dernieres: dict[str, int] = {}  # nombre de pages connu par rubrique
         self._reveil, self._verrou = threading.Event(), threading.Lock()
         self._fil: threading.Thread | None = None
 
@@ -124,41 +125,54 @@ class Robot:
         if self.avertir:
             alertes.envoyer("Surveillance arrêtée", [("cgos-watch", raison, "")])
 
-    def passer(self, session: Session, rubrique: dict) -> tuple[int, int]:
-        """Lit une rubrique. Renvoie (nouvelles, baisses)."""
+    def passer(self, session: Session, rubrique: dict) -> tuple[int, int, int]:
+        """Lit une rubrique. Renvoie (nouvelles, baisses, places libérées)."""
         nom = rubrique["nom"]
         # Tout est nouveau la première fois : ces offres servent de référence,
         # sans alerte. C'est vrai pour chaque rubrique ajoutée ensuite.
         reference = not self.suivi.connait(nom)
         trouvees: dict = {}
-        for n in range(1, (max(self.pages, 5) if reference else self.pages) + 1):
+        liste, inchangees, derniere = False, 0, None
+        # Le site range les offres de la plus ancienne à la plus récente : les
+        # nouveautés sont à la fin, il faut donc aller jusqu'à la dernière page.
+        for n in range(1, self.pages + 1):
             if n > 1:
                 time.sleep(random.uniform(0.75, 1.75) * self.pause)
             url = page_n(rubrique["url"], n)
-            html = session.lire(url)
-            if html is None:
-                if not trouvees:
-                    self.suivi.noter(nom, None, 0, "page inchangée")
-                    log.info("%s : page inchangée", nom)
-                    return 0, 0
+            texte = session.lire(url)
+            if texte is None:
+                inchangees += 1
+                derniere = self._dernieres.get(nom, 1)
+            else:
+                offres, total = lire_offres(texte, url)
+                fraiches = {o.cle: o for o in offres if o.cle not in trouvees}
+                trouvees.update(fraiches)
+                liste = liste or total is not None
+                # Sans numéro de dernière page, on avance tant qu'il y a du nouveau.
+                derniere = total or (n + 1 if fraiches else n)
+                self._dernieres[nom] = total or n
+            if n >= derniere:
                 break
-            fraiches = {o.cle: o for o in extraire(html, url) if o.cle not in trouvees}
-            if not fraiches:
-                break
-            trouvees.update(fraiches)
 
-        if not trouvees:
-            self.suivi.noter(nom, 0, 0, "aucune offre reconnue")
-            log.warning("%s : aucune offre reconnue, vérifiez l'adresse de la rubrique", nom)
-            return 0, 0
-        nouvelles, changees = self.suivi.comparer(nom, list(trouvees.values()), reference=reference)
+        if not trouvees and (inchangees or not liste):
+            note = "page inchangée" if inchangees else "aucune offre reconnue"
+            self.suivi.noter(nom, None, 0, note)
+            log.log(logging.INFO if inchangees else logging.WARNING, "%s : %s", nom, note)
+            return 0, 0, 0
+        entiere = liste and not inchangees and derniere <= self.pages
+        nouvelles, changees, liberees = self.suivi.comparer(nom, list(trouvees.values()), reference=reference, entiere=entiere)
+        manque = f"{self.pages} page{'s lues' if self.pages > 1 else ' lue'} sur {derniere}" if liste and derniere > self.pages else ""
         if reference:
-            self.suivi.noter(nom, len(trouvees), 0, "première lecture")
+            self.suivi.noter(nom, len(trouvees), 0, ", ".join(filter(None, ["première lecture", manque])))
             log.info("%s : %s offres enregistrées comme référence", nom, len(trouvees))
-            return 0, 0
+            return 0, 0, 0
         baisses = [(o, avant) for o, avant in changees if o.prix < avant]
-        self.suivi.noter(nom, len(trouvees), len(nouvelles), f"{len(baisses)} baisse{'s' if len(baisses) > 1 else ''}" if baisses else "")
-        log.info("%s : %s offres, %s nouvelle(s), %s baisse(s)", nom, len(trouvees), len(nouvelles), len(baisses))
+        bilan = [f"{len(l)} {plusieurs if len(l) > 1 else une}" for l, une, plusieurs in (
+            (baisses, "baisse", "baisses"), (liberees, "place libérée", "places libérées")) if l]
+        self.suivi.noter(nom, len(trouvees), len(nouvelles), ", ".join(filter(None, [*bilan, manque])))
+        log.info("%s : %s offres, %s nouvelle(s), %s baisse(s), %s place(s) libérée(s)",
+                 nom, len(trouvees), len(nouvelles), len(baisses), len(liberees))
         if self.avertir:
-            alertes.offres(nom, nouvelles, baisses)
-        return len(nouvelles), len(baisses)
+            # Rien à réserver sur une offre complète : on attend qu'une place se libère.
+            alertes.offres(nom, [o for o in nouvelles if not o.complet], [(o, p) for o, p in baisses if not o.complet], liberees)
+        return len(nouvelles), len(baisses), len(liberees)

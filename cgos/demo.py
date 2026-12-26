@@ -1,18 +1,19 @@
 """Faux site pour la démonstration et les tests.
 
 Il imite le vrai : formulaire de connexion avec jeton, session par cookie,
-pages de résultats. Le programme s'y connecte par le même chemin que pour le
+page de résultats vide que complète une réponse JSON, offres rangées de la plus
+ancienne à la plus récente, dix par page. Le programme s'y connecte par le même chemin que pour le
 site réel. Les offres, les prix et les identifiants sont inventés.
 """
 from __future__ import annotations
 
-import html
+import json
 import random
 import secrets
 import threading
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 NUMERO, CODE = "00000000", "demonstration"
 LIEUX = [
@@ -23,12 +24,17 @@ LIEUX = [
     ("Résidence des Thermes", "Landes"), ("Chalet les Myrtilles", "Vosges"), ("Village vacances la Garrigue", "Gard"),
     ("Mobil-home bord de plage", "Aude"), ("Appartement vue mer", "Calvados"), ("Gîte de la Forêt", "Aveyron"),
 ]
-DATES = ["du 3 au 10 avril", "du 1er au 8 mai", "du 5 au 12 juin", "du 4 au 11 juillet", "du 22 au 29 août", "du 12 au 19 septembre"]
-RUBRIQUES = [
-    {"nom": "Prix réduits", "url": "/recherche/offre-selectionne?produit=prix-reduits", "minutes": 5},
-    {"nom": "Coups de cœur", "url": "/recherche/offre-selectionne?produit=coups-de-coeur", "minutes": 10},
-    {"nom": "Libre évasion", "url": "/recherche/libre-evasion?pour=familles", "minutes": 30},
-]
+DUREES = ["8 jours/7 nuits", "3 jours / 2 nuits", "15 jours/14 nuits"]
+
+
+def _rubrique(nom: str, filtre: str, minutes: int) -> dict:
+    champs = {"page": 1, "filtreCible": "Adultes et Famille", "filtreOffre[]": filtre}
+    return {"nom": nom, "url": "/recherche/offre-selectionne?" + urlencode(champs), "minutes": minutes}
+
+
+RUBRIQUES = [_rubrique("Prix mini", "Séjours Prix Mini", 5), _rubrique("Coups de cœur", "Coups de coeur de votre région", 10),
+             _rubrique("Prix réduits", "Offres à prix réduit", 30)]
+PAR_PAGE = 10
 
 
 class FauxSite:
@@ -39,7 +45,8 @@ class FauxSite:
         self.panne: int | None = None
         self.jeton, self.sessions = secrets.token_hex(8), set()
         self.numero = 100
-        self.catalogue = {r["url"].split("=")[-1]: [self.offre() for _ in range(n)] for r, n in zip(RUBRIQUES, (6, 5, 9))}
+        self.catalogue = {parse_qs(r["url"])["filtreOffre[]"][0]: [self.offre() for _ in range(n)]
+                          for r, n in zip(RUBRIQUES, (12, 5, 9))}
         self.lectures: dict[str, int] = {}
         self.serveur = ThreadingHTTPServer(("127.0.0.1", 0), self._gestionnaire())
         self.adresse = f"http://127.0.0.1:{self.serveur.server_address[1]}"
@@ -49,31 +56,33 @@ class FauxSite:
         self.serveur.shutdown()
         self.serveur.server_close()
 
-    def offre(self) -> dict:
+    def offre(self, complet: int | None = None) -> dict:
         lieu, departement = self.alea.choice(LIEUX)
         self.numero += 1
-        return {"id": self.numero, "titre": lieu, "departement": departement, "dates": self.alea.choice(DATES),
-                "prix": self.alea.randrange(180, 940, 5), "places": self.alea.choice([2, 4, 5, 6])}
+        return {"id": self.numero, "titre_offre": lieu, "soustitre_offre": self.alea.choice(["Location", "Pension complète", "Demi-pension"]),
+                "villes": [], "region": {"nom": departement}, "duree": self.alea.choice(DUREES), "periode": [str(self.alea.randrange(1, 13))],
+                "prix": self.alea.randrange(180, 940, 5), "complet": int(self.alea.random() < 0.4) if complet is None else complet,
+                "descriptif": f"&lt;p&gt;Pour {self.alea.choice([2, 4, 5, 6])} personnes, linge compris.&lt;/p&gt;"}
 
     def _evoluer(self, nom: str) -> None:
-        """Une lecture sur deux apporte une nouveauté ou une baisse de prix."""
+        """Une lecture sur deux apporte une nouveauté, une baisse de prix ou une place."""
         self.lectures[nom] = self.lectures.get(nom, 0) + 1
         if not self.evolue or self.lectures[nom] == 1:
             return
+        offres = self.catalogue[nom]
         if self.alea.random() < 0.45:
-            self.catalogue[nom].insert(0, self.offre())
-            del self.catalogue[nom][14:]
+            offres.append(self.offre(complet=0))
+            del offres[:-24]
         if self.alea.random() < 0.35:
-            o = self.alea.choice(self.catalogue[nom])
+            o = self.alea.choice(offres)
             o["prix"] = max(90, round(o["prix"] * self.alea.uniform(0.75, 0.92) / 5) * 5)
+        if self.alea.random() < 0.3 and (pleines := [o for o in offres if o["complet"]]):
+            self.alea.choice(pleines)["complet"] = 0
 
-    def _page(self, nom: str, chemin: str) -> str:
-        cartes = "".join(
-            f'<div class="card-offre"><h3>{html.escape(o["titre"])}</h3><p>{html.escape(o["departement"])}, {o["dates"]}, '
-            f'{o["places"]} personnes</p><p class="tarif">À partir de {o["prix"]} €</p>'
-            f'<a href="/offre/{o["id"]}">Voir l\'offre</a></div>' for o in self.catalogue[nom])
-        return (f"<html><body><h1>Résultats</h1>{cartes}<nav><a href=\"{html.escape(chemin)}&amp;tri=prix\">Trier par prix</a>"
-                f"<a href=\"https://example.com/offre/1\">Partenaire</a></nav></body></html>")
+    def _liste(self, nom: str, page: int) -> str:
+        offres = self.catalogue[nom]
+        lot = [{**o, "prix": str(o["prix"])} for o in offres[(page - 1) * PAR_PAGE:page * PAR_PAGE]]
+        return json.dumps({"current_page": page, "last_page": max(1, -(-len(offres) // PAR_PAGE)), "total": len(offres), "data": lot})
 
     def _gestionnaire(self):
         site = self
@@ -107,18 +116,20 @@ class FauxSite:
                     return self.envoyer(302, Location="/connexion")
                 if u.path == "/":
                     return self.envoyer(200, "<h1>Accueil</h1>")
-                nom = u.query.split("&")[0].split("=")[-1]
+                champs = {k: v[0] for k, v in parse_qs(u.query).items()}
+                nom, page = champs.get("filtreOffre[]"), int(champs.get("page", 1))
                 if not u.path.startswith("/recherche/") or nom not in site.catalogue:
                     return self.envoyer(404)
+                if champs.get("json") != "true":
+                    return self.envoyer(200, "<html><body><h1>Vacances</h1><div id=primary></div></body></html>")
                 site.pages_lues += 1
-                if int(parse_qs(u.query).get("page", ["1"])[0]) > 1:
-                    return self.envoyer(200, "<p>Aucun autre résultat</p>")
-                site._evoluer(nom)
-                page = site._page(nom, self.path)
-                empreinte = f'"{hash(page)}"'
+                if page == 1:
+                    site._evoluer(nom)
+                corps = site._liste(nom, page)
+                empreinte = f'"{hash(corps)}"'
                 if self.headers.get("If-None-Match") == empreinte:
                     return self.envoyer(304)
-                self.envoyer(200, page, ETag=empreinte)
+                self.envoyer(200, corps, ETag=empreinte)
 
             def do_POST(self) -> None:  # noqa: N802
                 champs = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())

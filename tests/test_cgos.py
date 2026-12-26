@@ -3,19 +3,21 @@ from __future__ import annotations
 
 import http.client
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 RACINE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RACINE))
 
 from cgos.demo import CODE, NUMERO, RUBRIQUES, FauxSite  # noqa: E402
 from cgos.robot import Robot  # noqa: E402
-from cgos.site import ConnexionRefusee, Ralentir, Session, _motif, cle, extraire, nombre  # noqa: E402
+from cgos.site import ConnexionRefusee, Ralentir, Session, _motif, cle, extraire, lire_offres, nombre, page_n  # noqa: E402
 from cgos.suivi import Suivi  # noqa: E402
 from cgos.tableau import charger_env, construire, lire_config  # noqa: E402
 
@@ -36,13 +38,43 @@ class Extraction(unittest.TestCase):
           <div class="card"><a href="/offre/12?tri=prix">Chalet</a></div>
           <div class="card"><a href="/sejour/9">Réserver</a></div>
           <a href="/recherche/offre-selectionne?produit=x&page=2">2</a> <a href="https://ailleurs.test/offre/1">Pub</a>
-          <a href="/contact">Contact</a> <a href="mailto:a">Mail</a>""", PAGE)
+          <a href="/_files/produit/2026/PROGRAMME.pdf">Brochure</a> <a href="/contact">Contact</a> <a href="mailto:a">Mail</a>""", PAGE)
         self.assertEqual([(o.titre, o.prix) for o in offres],
                          [("Chalet", 310), ("Camping de la Dune", 1150), ("Offre sans titre", None)])
 
     def test_cle_ignore_tri_et_page(self):
         self.assertEqual(cle("/a/1?page=3&x=2&tri=prix"), cle("https://b.test/a/1/?x=2"))
         self.assertNotEqual(cle("/a/1?x=2"), cle("/a/1?x=3"))
+
+
+class Json(unittest.TestCase):
+    """Forme relevée sur le vrai site le 26 décembre 2026, avec des valeurs inventées."""
+
+    def test_sejours(self):
+        offres, derniere = lire_offres(json.dumps({"current_page": 1, "last_page": 3, "data": [
+            {"id": 41, "titre_offre": "Bois d&#039;en Haut", "soustitre_offre": "Week end", "prix": "157  ", "complet": 1,
+             "duree": "8 jours/7nuits", "periode": ["1", "2"], "villes": [{"nom": "Bois-d'en-Haut"}],
+             "region": {"nom": "C&ocirc;te d&#039;azur"}, "descriptif": "&lt;p&gt;&lt;strong&gt;Entr&amp;eacute;e &agrave; 13 €&lt;/strong&gt;&lt;/p&gt;"},
+            {"id": 42, "titre_offre": "", "prix": "", "complet": 0, "villes": None, "region": None, "periode": None}]}), PAGE)
+        self.assertEqual(derniere, 3)
+        premiere, vide = offres
+        self.assertEqual((premiere.titre, premiere.prix, premiere.complet), ("Bois d'en Haut", 157, True))
+        self.assertEqual(premiere.texte, "Week end · Bois-d'en-Haut, Côte d'azur · 8 jours/7nuits · janvier, février · Entrée à 13 €")
+        self.assertEqual(premiere.url, "https://site.test/recherche/offre-selectionne?produit=41")
+        self.assertEqual((vide.titre, vide.prix, vide.complet), ("Offre sans titre", None, False))
+        self.assertNotEqual(premiere.cle, vide.cle)
+
+    def test_libre_evasion_et_reponses_inattendues(self):
+        (o,), derniere = lire_offres('{"last_page": 1, "data": [{"id": 7, "nom_TO": "Voyages Dupré", "reduction_max": "-28%"}]}', PAGE)
+        self.assertEqual((o.titre, o.prix, o.texte, derniere), ("Voyages Dupré", None, "remise jusqu'à 28%", 1))
+        self.assertEqual(lire_offres('{"data": []}', PAGE), ([], 1))
+        for autre in ("[]", "null", '{"message": "erreur"}', "<p>rien</p>", ""):
+            self.assertEqual(lire_offres(autre, PAGE), ([], None))
+
+    def test_adresse_demandee(self):
+        copiee = "https://site.test/recherche/offre-selectionne?page=1&filtreCible=Adultes%20et%20Famille&filtreOffre[]=Prix%20Mini"
+        self.assertEqual(page_n(copiee, 3), "https://site.test/recherche/offre-selectionne?filtreCible=Adultes+et+Famille"
+                                            "&filtreOffre%5B%5D=Prix+Mini&page=3&json=true")
 
 
 class AvecSite(unittest.TestCase):
@@ -68,18 +100,28 @@ class AvecSite(unittest.TestCase):
 
 class Connexion(AvecSite):
     def url(self, n=0):
-        return self.site.adresse + RUBRIQUES[n]["url"]
+        return page_n(self.site.adresse + RUBRIQUES[n]["url"], 1)
+
+    def test_mot_de_passe_de_l_espace_agent(self):
+        s = Session("123 4567a", "123456", self.dossier)
+        self.addCleanup(s.fermer)
+        s.http.get = s.http.post = lambda *_, **__: self.fail("rien ne doit partir vers le site")
+        with self.assertRaises(ConnexionRefusee) as e:
+            s.connecter()
+        self.assertIn("4 chiffres", str(e.exception))
+        self.assertEqual(s.numero, "1234567A")
+        self.assertFalse((self.dossier / "CONNEXION_REFUSEE").exists())
 
     def test_session_reprise(self):
-        self.assertIn("card-offre", self.session().lire(self.url()))
-        self.assertIn("card-offre", self.session().lire(self.url(1)))  # nouveau lancement, même session
+        self.assertIn("titre_offre", self.session().lire(self.url()))
+        self.assertIn("titre_offre", self.session().lire(self.url(1)))  # nouveau lancement, même session
         self.assertEqual(self.site.connexions, 1)
 
     def test_session_expiree(self):
         s = self.session()
         s.lire(self.url())
         self.site.sessions.clear()
-        self.assertIn("card-offre", s.lire(self.url(1)))
+        self.assertIn("titre_offre", s.lire(self.url(1)))
         self.assertEqual(self.site.connexions, 2)
 
     def test_refus_une_seule_tentative(self):
@@ -116,30 +158,97 @@ class Connexion(AvecSite):
 class Surveillance(AvecSite):
     def test_reference_puis_nouveautes(self):
         robot, s, r = self.robot(), self.session(), self.suivi.rubriques()[0]
-        self.assertEqual(robot.passer(s, r), (0, 0))      # première lecture : référence
-        self.assertEqual(robot.passer(s, r), (0, 0))      # page inchangée
-        catalogue = self.site.catalogue["prix-reduits"]
-        catalogue.insert(0, self.site.offre())
+        catalogue = self.site.catalogue["Séjours Prix Mini"]
+        for o in catalogue:
+            o["complet"] = 0
+        catalogue[5]["complet"] = 1
+        self.assertEqual(robot.passer(s, r), (0, 0, 0))    # première lecture : référence
+        self.assertEqual(self.suivi.resume()["total"], 12)  # deux pages
+        self.assertEqual(robot.passer(s, r), (0, 0, 0))    # page inchangée
+        catalogue.append(self.site.offre(complet=0))       # à la fin, donc en page 2, comme sur le vrai site
+        self.assertEqual(robot.passer(s, r), (1, 0, 0))    # même si la page 1 n'a pas bougé
         catalogue[1]["prix"] -= 50
         catalogue[2]["prix"] += 50
-        catalogue[3]["dates"] = "dates précisées"          # texte seul : pas une alerte
-        self.assertEqual(robot.passer(s, r), (1, 1))
+        catalogue[3]["descriptif"] = "texte précisé"       # texte seul : pas une alerte
+        catalogue[5]["complet"] = 0
+        self.assertEqual(robot.passer(s, r), (0, 1, 1))
         resume = self.suivi.resume()
-        self.assertEqual((resume["total"], resume["nouvelles"], resume["baisses"]), (7, 1, 1))
+        self.assertEqual([resume[c] for c in ("total", "libres", "nouvelles", "baisses", "places")], [13, 13, 1, 1, 1])
+
+    def test_offre_retiree(self):
+        robot, s, r = self.robot(), self.session(), self.suivi.rubriques()[1]
+        robot.passer(s, r)
+        catalogue = self.site.catalogue["Coups de coeur de votre région"]
+        partie = catalogue.pop()
+        robot.passer(s, r)
+        self.assertEqual(self.suivi.resume()["total"], 4)
+        catalogue.append(partie)
+        self.assertEqual(robot.passer(s, r)[0], 0)         # revenue : déjà connue
+        self.assertEqual(self.suivi.resume()["total"], 5)
+
+    def test_lecture_partielle_ne_retire_rien(self):
+        robot, s, r = self.robot(), self.session(), self.suivi.rubriques()[0]
+        robot.passer(s, r)
+        robot.pages = 1
+        self.site.catalogue["Séjours Prix Mini"][0]["prix"] += 5
+        robot.passer(s, r)
+        self.assertEqual(self.suivi.resume()["total"], 12)
+        self.assertIn("1 page lue sur 2", self.suivi.resume()["derniers"][r["nom"]]["note"])
+
+    def test_alertes_utiles(self):
+        robot, s, r = self.robot(), self.session(), self.suivi.rubriques()[1]
+        robot.passer(s, r)
+        catalogue = self.site.catalogue["Coups de coeur de votre région"]
+        catalogue += [self.site.offre(complet=0), self.site.offre(complet=1)]
+        robot.avertir = True
+        with mock.patch("cgos.alertes.envoyer") as envoi:
+            self.assertEqual(robot.passer(s, r), (2, 0, 0))
+            self.assertEqual(envoi.call_args.args[0], "Coups de cœur : 1 nouvelle")  # la complète est notée sans alerte
+            catalogue[-1]["complet"] = 0
+            robot.passer(s, r)
+            self.assertEqual(envoi.call_args.args[0], "Coups de cœur : 1 place libérée")
 
     def test_rubrique_ajoutee_plus_tard_ne_deborde_pas(self):
         robot, s = self.robot(), self.session()
         premiere, deuxieme = self.suivi.rubriques()[:2]
         robot.passer(s, premiere)
-        self.assertEqual(robot.passer(s, deuxieme), (0, 0))
+        self.assertEqual(robot.passer(s, deuxieme), (0, 0, 0))
         self.assertEqual(self.suivi.resume()["nouvelles"], 0)
+
+    def test_rubriques_qui_se_recouvrent_ou_vides(self):
+        robot, s = self.robot(), self.session()
+        a, b = self.suivi.rubriques()[:2]
+        cat = self.site.catalogue
+        cat["Coups de coeur de votre région"] = cat["Séjours Prix Mini"]
+        robot.passer(s, a)
+        robot.passer(s, b)
+        cat["Séjours Prix Mini"].append(self.site.offre(complet=0))
+        self.assertEqual(robot.passer(s, b)[0], 1)         # b ne contenait que des offres déjà rangées dans a
+        vide = self.suivi.rubriques()[2]
+        cat["Offres à prix réduit"].clear()
+        robot.passer(s, vide)
+        cat["Offres à prix réduit"].append(self.site.offre(complet=0))
+        self.assertEqual(robot.passer(s, vide)[0], 1)
+
+    def test_base_de_la_version_1_0(self):
+        ancienne = self.dossier / "ancienne"
+        ancienne.mkdir()
+        db = sqlite3.connect(ancienne / "offres.db")
+        db.execute("CREATE TABLE offres (cle TEXT PRIMARY KEY, rubrique TEXT NOT NULL, titre TEXT NOT NULL, url TEXT NOT NULL,"
+                   " prix REAL, prix_avant REAL, texte TEXT NOT NULL, vue_le REAL NOT NULL, revue_le REAL NOT NULL, change_le REAL,"
+                   " reference INTEGER NOT NULL, gardee INTEGER NOT NULL DEFAULT 0, masquee INTEGER NOT NULL DEFAULT 0)")
+        db.execute("INSERT INTO offres (cle, rubrique, titre, url, texte, vue_le, revue_le, reference) VALUES ('a','b','c','d','e',1,1,1)")
+        db.commit()
+        db.close()
+        for _ in range(2):
+            self.assertEqual(Suivi(ancienne, {}).resume()["total"], 1)
 
     def test_tout_lire_une_fois(self):
         robot = self.robot()
         robot.demarrer(boucle=False)
         robot.attendre(20)
         self.assertEqual((robot.erreur, robot.actif, robot.bloque), ("", False, False))
-        self.assertEqual(self.suivi.resume()["total"], 20)
+        self.assertEqual(self.suivi.resume()["total"], 26)
         self.assertEqual(self.site.connexions, 1)
 
     def test_arret_sur_refus(self):
@@ -212,7 +321,7 @@ class Page(AvecSite):
         self.assertEqual(self.agir("/api/passage")[0], 200)
         self.robot_page.attendre(20)
         etat = json.loads(self.appel("GET", "/api/etat")[1])
-        self.assertEqual((etat["total"], etat["erreur"]), (20, ""))
+        self.assertEqual((etat["total"], etat["erreur"]), (26, ""))
         self.assertNotIn(CODE, json.dumps({k: v for k, v in etat.items() if k != "journal"}))
 
         offres = json.loads(self.appel("GET", "/api/offres?tri=prix")[1])["offres"]
@@ -220,6 +329,8 @@ class Page(AvecSite):
         choisie = offres[0]["cle"]
         self.assertEqual(self.agir("/api/marquer", {"cle": choisie, "champ": "gardee", "valeur": True})[0], 200)
         self.assertEqual(json.loads(self.appel("GET", "/api/offres?gardees=1")[1])["total"], 1)
+        libres = json.loads(self.appel("GET", "/api/offres?libres=1")[1])
+        self.assertEqual((libres["total"], {o["complet"] for o in libres["offres"]}), (etat["libres"], {0}))
         self.assertEqual(self.agir("/api/marquer", {"cle": choisie, "champ": "prix", "valeur": 1})[0], 400)
         self.assertEqual(self.agir("/api/rubriques", {"rubriques": [{"nom": "x", "url": "https://ailleurs.test/a"}]})[0], 400)
         self.assertEqual(self.agir("/api/rubriques", {"rubriques": []})[0], 200)
