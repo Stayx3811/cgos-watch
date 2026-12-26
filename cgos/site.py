@@ -126,8 +126,10 @@ def _sejour(o: dict, page: str) -> Offre:
     url = urljoin(page, f"/recherche/offre-selectionne?produit={o['id']}")
     lieu = ", ".join(filter(None, [*(_net(v.get("nom")) for v in o.get("villes") or []), _net((o.get("region") or {}).get("nom"))]))
     mois = ", ".join(MOIS[int(m) - 1] for m in o.get("periode") or [] if str(m).isdigit() and 1 <= int(m) <= 12)
+    # Le prix est saisi à la main sur le site : « 147 », « 157  » ou « 140 € ».
+    prix = re.search(r"\d[\d\s.,]*", _net(o.get("prix")))
     details = [_net(o.get("soustitre_offre")), lieu, _net(o.get("duree")), mois, _net(o.get("descriptif"))]
-    return Offre(cle(url), _net(o.get("titre_offre"))[:200] or "Offre sans titre", url, nombre(str(o.get("prix") or "")) or None,
+    return Offre(cle(url), _net(o.get("titre_offre"))[:200] or "Offre sans titre", url, nombre(prix[0]) or None if prix else None,
                  " · ".join(filter(None, details))[:600], str(o.get("complet")) in ("1", "True"))
 
 
@@ -178,7 +180,8 @@ def extraire(html: str, page: str) -> list[Offre]:
         carte = _carte(lien)
         texte = re.sub(r"\s+", " ", (carte or lien).get_text(" ", strip=True))[:600]
         prix = [v for v in map(nombre, MOTIF_PRIX.findall(texte)) if v]
-        offres[k] = Offre(k, _titre(lien, carte), url, prix[0] if prix else None, texte)
+        titre = _titre(lien, carte)
+        offres[k] = Offre(k, titre, url, prix[0] if prix else None, texte.removeprefix(titre).strip())
     return list(offres.values())
 
 

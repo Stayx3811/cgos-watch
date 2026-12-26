@@ -15,11 +15,11 @@ function offre(o) {
     : o.libre_le > jour && !o.complet ? `<span class="marque baisse">${ic("plus")}Place libérée</span>`
     : o.change_le > jour && baisse ? `<span class="marque baisse">${ic("trending-down")}Baisse</span>`
     : o.vue_le > jour && !o.reference ? `<span class="marque">${ic("plus")}Nouvelle</span>` : "";
-  const texte = (o.texte.startsWith(o.titre) ? o.texte.slice(o.titre.length) : o.texte).replace(/(voir l.offre|voir|réserver)$/i, "")
+  const texte = o.texte.replace(/(voir l.offre|voir|réserver)$/i, "")
     .replace(/(à partir de|dès)?\s*\d[\d\s.,]*(€|EUR\b|euros?\b)/gi, " ").trim();
   return `<li data-cle="${h(o.cle)}"><div>
       <h3>${url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${h(o.titre)}</a>` : h(o.titre)}${complet}${marque}</h3>
-      <p class="texte">${h(texte.slice(0, 220))}</p>
+      <p class="texte">${h(texte.length > 220 ? `${texte.slice(0, 220).replace(/\s+\S*$/, "")}…` : texte)}</p>
       <p class="infos">${h(o.rubrique)} · vue la première fois ${ilya(o.vue_le)}</p>
     </div><div class="prix"><b>${euros(o.prix)}</b>${o.prix_avant != null ? `<s>${euros(o.prix_avant)}</s>` : ""}
       <div class="outils">

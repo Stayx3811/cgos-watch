@@ -55,9 +55,11 @@ class Json(unittest.TestCase):
             {"id": 41, "titre_offre": "Bois d&#039;en Haut", "soustitre_offre": "Week end", "prix": "157  ", "complet": 1,
              "duree": "8 jours/7nuits", "periode": ["1", "2"], "villes": [{"nom": "Bois-d'en-Haut"}],
              "region": {"nom": "C&ocirc;te d&#039;azur"}, "descriptif": "&lt;p&gt;&lt;strong&gt;Entr&amp;eacute;e &agrave; 13 €&lt;/strong&gt;&lt;/p&gt;"},
-            {"id": 42, "titre_offre": "", "prix": "", "complet": 0, "villes": None, "region": None, "periode": None}]}), PAGE)
+            {"id": 42, "titre_offre": "", "prix": "", "complet": 0, "villes": None, "region": None, "periode": None},
+            {"id": 43, "titre_offre": "Londres", "prix": "1 140,50 &euro;"}, {"id": 44, "prix": "nous consulter"}, {"id": 45, "prix": 99}]}), PAGE)
         self.assertEqual(derniere, 3)
-        premiere, vide = offres
+        self.assertEqual([o.prix for o in offres[2:]], [1140.5, None, 99])
+        premiere, vide = offres[:2]
         self.assertEqual((premiere.titre, premiere.prix, premiere.complet), ("Bois d'en Haut", 157, True))
         self.assertEqual(premiere.texte, "Week end · Bois-d'en-Haut, Côte d'azur · 8 jours/7nuits · janvier, février · Entrée à 13 €")
         self.assertEqual(premiere.url, "https://site.test/recherche/offre-selectionne?produit=41")
