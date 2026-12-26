@@ -99,7 +99,7 @@ Le programme lit la liste d'offres que la page de résultats demande au site. Ce
 
 ## Télécharger sans Git
 
-Le `.zip` de la [dernière version](https://github.com/Stayx3811/cgos-watch/releases/latest) contient tout le projet. La version 1.1 a été analysée par VirusTotal, sans aucune détection : [voir le rapport](https://www.virustotal.com/gui/file/5473cb2f7b596363a3f09d68bbb9520930d9189e89a86f2b7f90f97d6e809932).
+Le `.zip` de la [dernière version](https://github.com/Stayx3811/cgos-watch/releases/latest) contient tout le projet. La version 1.2 a été analysée par VirusTotal, sans aucune détection : [voir le rapport](https://www.virustotal.com/gui/file/f5d4839c0e39feffa25349cc449233e7afe064f31217d8cb41ed4965443d2ac6).
 
 Le système peut quand même demander une confirmation, car les lanceurs ne sont pas signés :
 
