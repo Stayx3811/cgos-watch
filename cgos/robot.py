@@ -33,6 +33,8 @@ class Robot:
         self.nuit = max(5, int(r.get("nuit_minutes", 30))) * 60
         self.pages = max(1, min(20, int(r.get("pages", 10))))
         self.acceleration = 1.0
+        self.persister = False   # sur un serveur : une panne du site n'arrête pas la surveillance
+        self.apres = lambda: None  # appelée après chaque lecture et à l'arrêt
         self.actif = self.en_cours = self.bloque = False
         self.erreur = ""
         self.dernier: float | None = None
@@ -91,20 +93,30 @@ class Robot:
                         self._stopper(str(e))
                         self.bloque = True
                         return
-                    except (Ralentir, requests.RequestException) as e:
+                    except Exception as e:  # noqa: BLE001
+                        if not isinstance(e, (Ralentir, requests.RequestException)):
+                            if not self.persister:
+                                raise
+                            log.exception("lecture interrompue")
                         echecs += 1
                         self.erreur = (f"Le site demande de ralentir ({e})." if isinstance(e, Ralentir)
-                                       else f"Site injoignable ({type(e).__name__}).")
+                                       else f"Site injoignable ({type(e).__name__})." if isinstance(e, requests.RequestException)
+                                       else f"Erreur inattendue : {type(e).__name__}.")
                         log.warning("%s : %s", r["nom"], self.erreur)
                         self.suivi.noter(r["nom"], None, 0, self.erreur)
-                        if echecs >= ERREURS_MAX:
+                        if echecs == ERREURS_MAX and self.persister and self.avertir:
+                            alertes.envoyer("Lecture impossible", [("cgos-watch", f"{echecs} échecs de suite. {self.erreur} "
+                                                                    "Le programme réessaie toutes les heures.", "")])
+                        if echecs >= ERREURS_MAX and not self.persister:
                             self._stopper(f"{echecs} échecs de suite : surveillance arrêtée pour ne pas insister. {self.erreur}")
                             return
-                        recul = time.time() + min(60 * 2 ** echecs, 3600) / self.acceleration
+                        recul = time.time() + min(60 * 2 ** min(echecs, 6), 3600) / self.acceleration
                         for autre in rubriques:
                             self._echeances[autre["nom"]] = max(recul, self._echeances.get(autre["nom"], 0))
                         break
                 self.en_cours, self.dernier = False, time.time() if dues else self.dernier
+                if dues:
+                    self.apres()
                 if not self.actif:
                     return
                 self.prochain = min((self._echeances[r["nom"]] for r in rubriques if r["nom"] in self._echeances), default=None)
@@ -118,6 +130,7 @@ class Robot:
         finally:
             self.en_cours, self.prochain = False, None
             session.fermer()
+            self.apres()
 
     def _stopper(self, raison: str) -> None:
         self.actif, self.erreur = False, raison

@@ -12,7 +12,8 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
@@ -46,7 +47,12 @@ class Offre:
     url: str
     prix: float | None
     texte: str
-    complet: bool = False
+    complet: int = 0  # 0 : réservable, COMPLET ou CLOSE
+    fiche: dict = field(default_factory=dict)  # photo, dates, description entière et liens d'inscription
+    etait: int = 0  # valeur de « complet » avant qu'une place se libère
+
+
+COMPLET, CLOSE = 1, 2
 
 
 MOIS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre")
@@ -122,15 +128,65 @@ def _net(valeur) -> str:
     return re.sub(r"\s+", " ", html.unescape(sans_balises)).strip()
 
 
+def _paragraphes(valeur) -> str:
+    """Description entière, avec ses retours à la ligne."""
+    avec_lignes = re.sub(r"(?i)<br\s*/?>|</(p|li|div|h\d)>", "\n", html.unescape(str(valeur or "")))
+    texte = html.unescape(re.sub(r"<[^>]*>", " ", avec_lignes))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(re.sub(r"\s+", " ", l).strip() for l in texte.split("\n"))).strip()[:6000]
+
+
+def _jour(o: dict, nom: str) -> str:
+    """Date d'inscription « 2026-09-14 », ou rien si le site ne l'affiche pas.
+
+    Il la donne en UTC pour minuit à Paris, soit la veille à 22 h ou 23 h :
+    deux heures de plus tombent toujours le bon jour.
+    """
+    if str(o.get({"date_debut_inscription": "date_debut_oblig"}.get(nom, "date_limite_oblig"))) not in ("1", "True"):
+        return ""
+    try:
+        return (datetime.fromisoformat(str(o.get(nom))[:19]) + timedelta(hours=2)).date().isoformat()
+    except ValueError:
+        return ""
+
+
+def _liens(o: dict) -> list[list[str]]:
+    """Liens d'inscription : un par date dans la description, puis celui du voyagiste."""
+    trouves = [[_net(a.get_text(" "))[:120], a["href"].strip()]
+               for a in BeautifulSoup(html.unescape(str(o.get("descriptif") or "")), "html.parser").find_all("a", href=True)]
+    direct = html.unescape(str(o.get("url_reservation") or "")).strip()
+    trouves.append(["Brochure (PDF)" if urlparse(direct).path.lower().endswith(".pdf") else "Page du voyagiste", direct])
+    return [[nom or "Lien", url] for nom, url in trouves if re.match(r"https?://\S+$", url)][:12]
+
+
+def _fiche(o: dict, lieu: str, mois: str) -> dict:
+    def noms(champ: str) -> str:
+        return ", ".join(filter(None, (_net(x.get("intitule")) for x in o.get(champ) or [] if isinstance(x, dict))))
+    transport = _net(o.get("transport"))
+    photo = html.unescape(str(o.get("photo") or "")).strip()
+    fiche = {"photo": photo if photo.startswith("https://") else "", "soustitre": _net(o.get("soustitre_offre")), "lieu": lieu,
+             "duree": _net(o.get("duree")), "mois": mois, "transport": "" if transport.upper() == "SANS" else transport,
+             "hebergement": noms("hebergements"), "repas": noms("restaurations"), "des": str(o.get("a_partir_de")) in ("1", "True"),
+             "debut": _jour(o, "date_debut_inscription"), "limite": _jour(o, "date_limite_inscription"),
+             "detail": _paragraphes(o.get("descriptif")), "liens": _liens(o)}
+    return {c: v for c, v in fiche.items() if v}
+
+
 def _sejour(o: dict, page: str) -> Offre:
     url = urljoin(page, f"/recherche/offre-selectionne?produit={o['id']}")
-    lieu = ", ".join(filter(None, [*(_net(v.get("nom")) for v in o.get("villes") or []), _net((o.get("region") or {}).get("nom"))]))
+    region = _net((o.get("region") or {}).get("nom"))
+    if region == "Etranger":  # le pays en dit plus
+        region = _net((o.get("pays") or {}).get("nom")) or region
+    lieu = ", ".join(filter(None, [*(_net(v.get("nom")) for v in o.get("villes") or []), region]))
     mois = ", ".join(MOIS[int(m) - 1] for m in o.get("periode") or [] if str(m).isdigit() and 1 <= int(m) <= 12)
     # Le prix est saisi à la main sur le site : « 147 », « 157  » ou « 140 € ».
     prix = re.search(r"\d[\d\s.,]*", _net(o.get("prix")))
     details = [_net(o.get("soustitre_offre")), lieu, _net(o.get("duree")), mois, _net(o.get("descriptif"))]
+    fiche = _fiche(o, lieu, mois)
+    # Une fois la date limite passée, le site laisse l'offre en ligne sans la
+    # marquer complète, alors que l'inscription est refusée.
+    close = "limite" in fiche and date.fromisoformat(fiche["limite"]) < date.today()
     return Offre(cle(url), _net(o.get("titre_offre"))[:200] or "Offre sans titre", url, nombre(prix[0]) or None if prix else None,
-                 " · ".join(filter(None, details))[:600], str(o.get("complet")) in ("1", "True"))
+                 " · ".join(filter(None, details))[:600], COMPLET if str(o.get("complet")) in ("1", "True") else CLOSE if close else 0, fiche)
 
 
 def _voyagiste(o: dict, page: str) -> Offre:

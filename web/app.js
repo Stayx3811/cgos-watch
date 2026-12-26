@@ -10,7 +10,7 @@ function offre(o) {
   const url = lien(o.url);
   const jour = Date.now() / 1000 - 86400;
   const baisse = o.prix_avant != null && o.prix < o.prix_avant;
-  const complet = o.complet ? `<span class="marque pleine">${ic("circle-x")}Complet</span>` : "";
+  const complet = o.complet ? `<span class="marque pleine">${ic("circle-x")}${o.complet === 2 ? "Inscriptions closes" : "Complet"}</span>` : "";
   const marque = o.retiree ? `<span class="marque pleine">${ic("eye-off")}Retirée du site</span>`
     : o.libre_le > jour && !o.complet ? `<span class="marque baisse">${ic("plus")}Place libérée</span>`
     : o.change_le > jour && baisse ? `<span class="marque baisse">${ic("trending-down")}Baisse</span>`
@@ -66,7 +66,7 @@ async function chargerEtat() {
   $("#passage").disabled = e.en_cours;
   for (const c of ["total", "libres", "nouvelles", "baisses"]) $(`#c-${c}`).textContent = nombre(e[c]);
   $("#c-dernier").textContent = ilya(e.dernier);
-  $("#canaux").innerHTML = [["Discord", "discord"], ["Téléphone (ntfy)", "ntfy"], ["Mail", "mail"]]
+  $("#canaux").innerHTML = [["Discord", "discord"], ["Téléphone (ntfy)", "ntfy"], ["Mail", "mail"], ...("site" in e.canaux ? [["Votre site", "site"]] : [])]
     .map(([nom, c]) => `<li><span>${nom}</span>${e.canaux[c] ? etat("bon", "configuré") : etat("neutre", "non configuré")}</li>`).join("");
   const journal = $("#journal");
   const enBas = journal.scrollHeight - journal.scrollTop - journal.clientHeight < 30;

@@ -1,0 +1,31 @@
+# Fonctionnement continu sur un serveur Linux, dans /opt/cgos-watch.
+# Remplacez User si besoin, lancez une fois lancer.py pour créer .venv et .env, puis :
+#   sudo cp services/cgos-watch-serveur.service /etc/systemd/system/cgos-watch.service
+#   sudo systemctl enable --now cgos-watch
+# La page reste sur le serveur. Pour l'ouvrir depuis votre ordinateur :
+#   ssh -L 8770:127.0.0.1:8770 votre-serveur     puis http://127.0.0.1:8770/
+[Unit]
+Description=Surveillance des offres vacances du C.G.O.S
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=ubuntu
+WorkingDirectory=/opt/cgos-watch
+ExecStart=/opt/cgos-watch/.venv/bin/python -m cgos.tableau --auto --sans-navigateur
+Restart=on-failure
+RestartSec=30
+# Les horaires de config.toml suivent ce fuseau, pas celui du serveur.
+Environment=TZ=Europe/Paris PYTHONUNBUFFERED=1 PYTHONUTF8=1
+# Le programme n'écrit que dans data/.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/cgos-watch/data
+MemoryMax=250M
+
+[Install]
+WantedBy=multi-user.target

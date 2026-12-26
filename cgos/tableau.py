@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import alertes
 from .demo import CODE, NUMERO, RUBRIQUES, FauxSite
+from .relais import Relais
 from .robot import Robot
 from .serveur import Erreur, Tableau
 from .site import SITE, Session
@@ -69,6 +70,23 @@ def construire(cfg: dict, dossier: Path, *, demo: FauxSite | None = None) -> tup
                   pause=0.2 if demo else 2.0, avertir=not demo)
     if demo:
         robot.acceleration = 40.0  # une minute de démonstration vaut quarante minutes
+
+    def pour_le_relais() -> tuple[dict, list[dict]]:
+        # Ni journal ni identifiants : seulement ce que la page distante affiche.
+        # Les offres complètes ou closes restent ici, surveillées.
+        etat = {c: getattr(robot, c) for c in ("actif", "en_cours", "erreur", "bloque", "dernier", "prochain")}
+        liste = suivi.offres(tri="recent", rubrique="", texte="", gardees=False, libres=True, limite=300)["offres"]
+        sans = ("revue_le", "masquee", "gardee")  # changent à chaque lecture ou ne concernent que cette page
+        return ({**etat, "rubriques": suivi.rubriques(), **suivi.resume()},
+                [{c: v for c, v in o.items() if c not in sans} for o in liste])
+
+    alertes.relais = None
+    if not demo and (adresse := (os.getenv("RELAIS_URL") or "").strip()):
+        try:
+            alertes.relais = Relais(adresse, (os.getenv("RELAIS_SECRET") or "").strip(), dossier, pour_le_relais)
+        except ValueError as e:
+            sys.exit(f".env : {e}")
+        robot.apres = alertes.relais.reveiller
 
     def etat(_: dict) -> dict:
         return {
@@ -164,8 +182,11 @@ def main() -> None:
         cfg = lire_config(RACINE / "config.toml")
 
     tableau, robot = construire(cfg, dossier, demo=site)
+    robot.persister = a.auto
     if a.demo or a.auto:
         robot.demarrer()
+    if alertes.relais:
+        alertes.relais.demarrer()
     try:
         tableau.servir(a.hote, a.port, navigateur=not a.sans_navigateur)
     finally:

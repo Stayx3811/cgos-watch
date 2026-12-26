@@ -1,4 +1,4 @@
-"""Alertes sur Discord, sur le téléphone (ntfy) et par mail."""
+"""Alertes sur Discord, sur le téléphone (ntfy), par mail et vers votre site."""
 from __future__ import annotations
 
 import logging
@@ -8,9 +8,10 @@ from email.message import EmailMessage
 
 import requests
 
-from .site import Offre
+from .site import CLOSE, Offre
 
 log = logging.getLogger("cgos")
+relais = None  # rempli par tableau.py si RELAIS_URL est réglé (voir relais.py)
 RAPPEL = "La réservation se fait directement auprès de l'opérateur de tourisme."
 
 
@@ -26,13 +27,14 @@ def euros(v: float | None) -> str:
 
 def configures() -> dict[str, bool]:
     return {"discord": bool(_var("DISCORD_WEBHOOK_URL")), "ntfy": bool(_var("NTFY_URL")),
-            "mail": bool(_var("SMTP_HOST") and _var("MAIL_TO"))}
+            "mail": bool(_var("SMTP_HOST") and _var("MAIL_TO")), **({"site": True} if relais else {})}
 
 
-def envoyer(titre: str, lignes: list[tuple[str, str, str]]) -> dict[str, bool]:
-    """lignes : (nom, détail, lien). Renvoie {canal: envoyé}."""
-    texte = "\n\n".join("\n".join(p for p in l if p) for l in lignes) + f"\n\n{RAPPEL}"
-    canaux = {"discord": lambda: _discord(titre, lignes), "ntfy": lambda: _ntfy(titre, texte), "mail": lambda: _mail(titre, texte)}
+def envoyer(titre: str, lignes: list[tuple]) -> dict[str, bool]:
+    """lignes : (nom, détail, lien) et, pour une offre, sa fiche. Renvoie {canal: envoyé}."""
+    texte = "\n\n".join("\n".join(p for p in l[:3] if p) for l in lignes) + f"\n\n{RAPPEL}"
+    canaux = {"discord": lambda: _discord(titre, lignes), "ntfy": lambda: _ntfy(titre, texte), "mail": lambda: _mail(titre, texte),
+              "site": lambda: relais.alerter(titre, lignes)}
     resultats = {}
     for nom, actif in configures().items():
         if not actif:
@@ -49,9 +51,9 @@ def envoyer(titre: str, lignes: list[tuple[str, str, str]]) -> dict[str, bool]:
 
 
 def offres(rubrique: str, nouvelles: list[Offre], baisses: list[tuple[Offre, float]], liberees: list[Offre]) -> dict[str, bool]:
-    lignes = [(o.titre, f"Place libérée, {euros(o.prix)}", o.url) for o in liberees]
-    lignes += [(o.titre, f"Nouvelle offre, {euros(o.prix)}", o.url) for o in nouvelles]
-    lignes += [(o.titre, f"Baisse : {euros(avant)} puis {euros(o.prix)}", o.url) for o, avant in baisses]
+    lignes = [(o.titre, f"{'Inscriptions rouvertes' if o.etait == CLOSE else 'Place libérée'}, {euros(o.prix)}", o.url, o.fiche) for o in liberees]
+    lignes += [(o.titre, f"Nouvelle offre, {euros(o.prix)}", o.url, o.fiche) for o in nouvelles]
+    lignes += [(o.titre, f"Baisse : {euros(avant)} puis {euros(o.prix)}", o.url, o.fiche) for o, avant in baisses]
     if not lignes:
         return {}
     bilan = [f"{len(l)} {plusieurs if len(l) > 1 else une}" for l, une, plusieurs in (
@@ -59,8 +61,9 @@ def offres(rubrique: str, nouvelles: list[Offre], baisses: list[tuple[Offre, flo
     return envoyer(f"{rubrique} : {', '.join(bilan)}", lignes)
 
 
-def _discord(titre: str, lignes: list[tuple[str, str, str]]) -> None:
-    encarts = [{"title": n[:250], "url": u or None, "description": d[:300], "color": 0xE6F24A} for n, d, u in lignes[:10]]
+def _discord(titre: str, lignes: list[tuple]) -> None:
+    encarts = [{"title": n[:250], "url": u or None, "description": d[:300], "color": 0xE6F24A,
+                **({"image": {"url": fiche[0]["photo"]}} if fiche and fiche[0].get("photo") else {})} for n, d, u, *fiche in lignes[:10]]
     if len(lignes) > 10:
         titre += f" (10 premières sur {len(lignes)})"
     requests.post(_var("DISCORD_WEBHOOK_URL"), json={"content": titre[:1900], "embeds": encarts}, timeout=15).raise_for_status()

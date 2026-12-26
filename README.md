@@ -44,7 +44,7 @@ Le C.G.O.S donne deux codes, faciles à confondre :
 | Mot de passe de l'espace agent | 6 chiffres | ouvrir l'espace agent |
 | Code d'accès prestataires | 4 chiffres, à changer tous les 6 mois | ouvrir les offres vacances, et remplir `CGOS_CODE_PIN` |
 
-La première lecture d'une rubrique sert de référence et n'envoie aucune alerte. Ensuite, trois événements en déclenchent une : une nouvelle offre avec des places, un prix en baisse, une place libérée. Les hausses de prix et les changements sur un séjour complet sont enregistrés sans alerte.
+La première lecture d'une rubrique sert de référence et n'envoie aucune alerte. Ensuite, trois événements en déclenchent une : une nouvelle offre avec des places, un prix en baisse, une place libérée. Les hausses de prix et les changements sur un séjour complet sont enregistrés sans alerte. Un séjour dont la date limite d'inscription est passée compte comme indisponible, même si le site ne l'affiche pas complet.
 
 La réservation reste à faire vous-même, auprès de l'opérateur de tourisme : le programme ne réserve rien.
 
@@ -63,7 +63,7 @@ Dans `.env`, puis bouton « Tester » dans la page :
 - un seul essai de connexion : si le site refuse, le programme s'arrête et attend que vous cliquiez sur « Réessayer », car répéter un mauvais code peut bloquer un compte
 - la session est gardée d'un lancement à l'autre, pour ne pas se reconnecter à chaque fois
 - une page à la fois, avec une pause entre deux, 5 minutes au minimum entre deux lectures d'une rubrique, et 30 minutes la nuit
-- si le site répond qu'il est saturé, l'attente double à chaque fois ; après 5 échecs de suite, la surveillance s'arrête et vous prévient
+- si le site répond qu'il est saturé, l'attente double à chaque fois ; après 5 échecs de suite, la surveillance s'arrête et vous prévient (sauf avec `--auto`, voir « Sur un serveur »)
 
 Les horaires se règlent dans `config.toml`. Vérifiez que les conditions d'utilisation du site permettent cet usage.
 
@@ -75,9 +75,23 @@ Les horaires se règlent dans `config.toml`. Vérifiez que les conditions d'util
 schtasks /Create /TN cgos-watch /SC ONLOGON /TR "\"%CD%\lancer.bat\" --sans-navigateur --auto"
 ```
 
+## Sur un serveur
+
+`services/cgos-watch-serveur.service` fait tourner le programme en continu sous Linux, avec le mode d'emploi en tête de fichier. Avec `--auto`, une panne du site n'arrête plus la surveillance : elle prévient après 5 échecs, puis réessaie toutes les heures. Un refus de connexion l'arrête toujours.
+
+Pour lire les offres sur votre propre site, remplissez `RELAIS_URL` et `RELAIS_SECRET` dans `.env`. Le programme y envoie chaque minute, en `POST` et en JSON :
+
+| Champ | Contenu |
+|---|---|
+| `etat` | surveillance active ou non, dernière lecture, compteurs, rubriques |
+| `offres` | les offres réservables, seulement quand la liste a changé ; `fiche` contient la photo, le lieu, les dates, la description et les liens d'inscription |
+| `alertes` | les alertes que votre site n'a pas encore confirmées, avec leur `id` ; chaque ligne donne le nom, le détail, le lien et la fiche de l'offre |
+
+L'en-tête `X-Relais-Signature` contient le HMAC-SHA256 de `X-Relais-Horodatage`, d'un point, puis du corps. Votre site répond `{"ok": true, "recues": ["id", ...], "offres": true}` : les alertes confirmées ne repartent plus, et `"offres": false` redemande la liste. Aucun port n'est à ouvrir sur le serveur.
+
 ## Données
 
-Tout reste sur votre ordinateur : les identifiants dans `.env`, les offres et la session dans `data/`. Git ignore ces fichiers. La page n'écoute que sur la machine et refuse les requêtes venant d'un autre site ouvert dans le navigateur.
+Tout reste sur votre ordinateur, sauf si vous réglez `RELAIS_URL` : les identifiants dans `.env`, les offres et la session dans `data/`. Git ignore ces fichiers. La page n'écoute que sur la machine et refuse les requêtes venant d'un autre site ouvert dans le navigateur.
 
 ## Limites
 
@@ -105,6 +119,7 @@ cgos/site.py       connexion, demande et lecture des listes d'offres
 cgos/robot.py      quand lire quoi, et quand s'arrêter
 cgos/suivi.py      offres et prix, dans une base SQLite
 cgos/alertes.py    Discord, ntfy, mail
+cgos/relais.py     envoi signé vers votre propre site
 cgos/demo.py       le faux site
 cgos/tableau.py    serveur local de la page
 web/               la page

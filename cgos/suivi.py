@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS offres (
     cle TEXT PRIMARY KEY, rubrique TEXT NOT NULL, titre TEXT NOT NULL, url TEXT NOT NULL,
     prix REAL, prix_avant REAL, texte TEXT NOT NULL, vue_le REAL NOT NULL, revue_le REAL NOT NULL,
     change_le REAL, reference INTEGER NOT NULL, gardee INTEGER NOT NULL DEFAULT 0, masquee INTEGER NOT NULL DEFAULT 0,
-    complet INTEGER NOT NULL DEFAULT 0, libre_le REAL, retiree INTEGER NOT NULL DEFAULT 0
+    complet INTEGER NOT NULL DEFAULT 0, libre_le REAL, retiree INTEGER NOT NULL DEFAULT 0, fiche TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS i_offres_vue ON offres(vue_le);
 CREATE TABLE IF NOT EXISTS passages (
@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS passages (
 );
 """
 # Colonnes arrivées après la version 1.0.
-_AJOUTS = {"complet": "INTEGER NOT NULL DEFAULT 0", "libre_le": "REAL", "retiree": "INTEGER NOT NULL DEFAULT 0"}
+_AJOUTS = {"complet": "INTEGER NOT NULL DEFAULT 0", "libre_le": "REAL", "retiree": "INTEGER NOT NULL DEFAULT 0",
+           "fiche": "TEXT NOT NULL DEFAULT '{}'"}
 TRIS = {"recent": "MAX(vue_le, COALESCE(change_le, 0), COALESCE(libre_le, 0)) DESC, complet", "prix": "prix IS NULL, prix ASC", "titre": "titre COLLATE NOCASE"}
 
 
@@ -108,18 +109,20 @@ class Suivi:
         nouvelles, changees, liberees = [], [], []
         with self._base() as db:
             for o in offres:
+                fiche = json.dumps(o.fiche, ensure_ascii=False)
                 avant = db.execute("SELECT prix, complet FROM offres WHERE cle=?", (o.cle,)).fetchone()
                 if avant is None:
-                    db.execute("INSERT INTO offres (cle, rubrique, titre, url, prix, texte, vue_le, revue_le, reference, complet)"
-                               " VALUES (?,?,?,?,?,?,?,?,?,?)",
-                               (o.cle, rubrique, o.titre, o.url, o.prix, o.texte, maintenant, maintenant, int(reference), int(o.complet)))
+                    db.execute("INSERT INTO offres (cle, rubrique, titre, url, prix, texte, vue_le, revue_le, reference, complet, fiche)"
+                               " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                               (o.cle, rubrique, o.titre, o.url, o.prix, o.texte, maintenant, maintenant, int(reference), int(o.complet), fiche))
                     nouvelles.append(o)
                     continue
-                db.execute("UPDATE offres SET titre=?, url=?, texte=?, revue_le=?, complet=?,"
+                db.execute("UPDATE offres SET titre=?, url=?, texte=?, revue_le=?, complet=?, fiche=?,"
                            " rubrique=CASE retiree WHEN 1 THEN ? ELSE rubrique END, retiree=0 WHERE cle=?",
-                           (o.titre, o.url, o.texte, maintenant, int(o.complet), rubrique, o.cle))
+                           (o.titre, o.url, o.texte, maintenant, int(o.complet), fiche, rubrique, o.cle))
                 if avant["complet"] and not o.complet:
                     db.execute("UPDATE offres SET libre_le=? WHERE cle=?", (maintenant, o.cle))
+                    o.etait = avant["complet"]
                     liberees.append(o)
                 if o.prix is not None and o.prix != avant["prix"]:
                     db.execute("UPDATE offres SET prix=?, prix_avant=?, change_le=? WHERE cle=?",
@@ -153,7 +156,7 @@ class Suivi:
             total = db.execute(f"SELECT COUNT(*) FROM offres WHERE {clause}", valeurs).fetchone()[0]
             lignes = db.execute(f"SELECT * FROM offres WHERE {clause} ORDER BY {TRIS.get(tri, TRIS['recent'])} LIMIT ?",
                                 [*valeurs, limite]).fetchall()
-        return {"total": total, "offres": [dict(l) for l in lignes]}
+        return {"total": total, "offres": [{**dict(l), "fiche": json.loads(l["fiche"])} for l in lignes]}
 
     def marquer(self, cle: str, champ: str, valeur: bool) -> bool:
         if champ not in ("gardee", "masquee"):
@@ -165,8 +168,8 @@ class Suivi:
         jour = time.time() - 86400
         with self._base() as db:
             total, libres, nouvelles, baisses, places = db.execute(
-                "SELECT COUNT(*), COALESCE(SUM(complet=0),0), COALESCE(SUM(vue_le>=? AND reference=0),0),"
-                " COALESCE(SUM(change_le>=? AND prix<prix_avant),0), COALESCE(SUM(libre_le>=? AND complet=0),0)"
+                "SELECT COUNT(*), COALESCE(SUM(complet=0),0), COALESCE(SUM(vue_le>=? AND reference=0 AND complet=0),0),"
+                " COALESCE(SUM(change_le>=? AND prix<prix_avant AND complet=0),0), COALESCE(SUM(libre_le>=? AND complet=0),0)"
                 " FROM offres WHERE masquee=0 AND retiree=0",
                 (jour, jour, jour)).fetchone()
             derniers = {l["rubrique"]: dict(l) for l in db.execute(
