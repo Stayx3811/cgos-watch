@@ -1,0 +1,18 @@
+# Démarrage automatique sous Linux, sans droits d'administrateur.
+# Adaptez WorkingDirectory si le dossier n'est pas ~/cgos-watch, puis :
+#   mkdir -p ~/.config/systemd/user
+#   cp services/cgos-watch.service ~/.config/systemd/user/
+#   systemctl --user enable --now cgos-watch
+#   loginctl enable-linger "$USER"     # continue après la déconnexion
+[Unit]
+Description=Surveillance des offres vacances du C.G.O.S
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/cgos-watch
+ExecStart=/usr/bin/env sh ./lancer.sh --sans-navigateur --auto
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

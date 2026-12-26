@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="jeton" content="{{JETON}}">
+<title>cgos-watch</title>
+<link rel="icon" href="icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="barre">
+  <h1><i data-ic="map-pin"></i>cgos-watch</h1>
+  <span id="etat" role="status"></span>
+  <div class="actions">
+    <button class="bouton" id="reessayer" type="button" hidden><i data-ic="refresh-cw"></i>Réessayer</button>
+    <button class="bouton" id="passage" type="button"><i data-ic="refresh-cw"></i>Lire maintenant</button>
+    <button class="bouton plein" id="marche" type="button"></button>
+  </div>
+</header>
+<p class="annonce" id="demo" hidden><i data-ic="flask-conical"></i><span>Démonstration : le site, les offres et les prix sont inventés, et le temps passe quarante fois plus vite. Pour le vrai site, remplissez <code>.env</code> et relancez sans <code>--demo</code>.</span></p>
+<p class="annonce" id="manque" hidden><i data-ic="triangle-alert"></i><span>Il manque vos identifiants : remplissez <code>CGOS_NUMERO_USAGER</code> et <code>CGOS_CODE_PIN</code> dans le fichier <code>.env</code>, puis relancez.</span></p>
+
+<dl class="bandeau">
+  <div><dt>Offres suivies</dt><dd class="valeur" id="c-total">–</dd></div>
+  <div><dt>Nouvelles, 24 h</dt><dd class="valeur" id="c-nouvelles">–</dd></div>
+  <div><dt>Baisses de prix, 24 h</dt><dd class="valeur" id="c-baisses">–</dd></div>
+  <div><dt>Gardées</dt><dd class="valeur" id="c-gardees">–</dd></div>
+  <div><dt>Dernière lecture</dt><dd class="valeur" id="c-dernier">–</dd></div>
+</dl>
+
+<main class="pages">
+  <section aria-labelledby="t-offres">
+    <h2 id="t-offres" class="lecteur">Offres</h2>
+    <form class="filtres" id="filtres" role="search">
+      <label class="champ large">Chercher<input type="search" name="texte" placeholder="mer, Savoie, juillet" autocomplete="off"></label>
+      <label class="champ">Rubrique<select name="rubrique"><option value="">Toutes</option></select></label>
+      <label class="champ">Trier par<select name="tri"><option value="recent">Plus récentes</option><option value="prix">Prix</option><option value="titre">Nom</option></select></label>
+      <label class="coche"><input type="checkbox" name="gardees" value="1">Gardées</label>
+    </form>
+    <p class="discret" id="compte" role="status"></p>
+    <ol class="offres" id="offres"></ol>
+    <button class="bouton" id="plus" type="button" hidden>Voir plus d'offres</button>
+  </section>
+
+  <aside>
+    <section class="bloc" aria-labelledby="t-rubriques">
+      <header><h2 id="t-rubriques">Rubriques</h2></header>
+      <ul class="rubriques" id="rubriques"></ul>
+      <form id="ajout" class="ajout">
+        <label class="champ large">Nom<input name="nom" required maxlength="60" placeholder="Prix réduits" autocomplete="off"></label>
+        <label class="champ large">Adresse de la page de résultats<input name="url" required placeholder="https://vacances.cgos.info/recherche/..." autocomplete="off"></label>
+        <label class="champ">Toutes les (min)<input name="minutes" type="number" min="5" max="1440" value="10" required></label>
+        <button class="bouton" type="submit"><i data-ic="plus"></i>Ajouter</button>
+      </form>
+    </section>
+    <section class="bloc" aria-labelledby="t-alertes">
+      <header><h2 id="t-alertes">Alertes</h2><button class="bouton" id="tester" type="button"><i data-ic="send"></i>Tester</button></header>
+      <ul class="canaux" id="canaux"></ul>
+    </section>
+    <details class="bloc"><summary>Journal</summary><pre class="journal" id="journal" tabindex="0"></pre></details>
+  </aside>
+</main>
+</body>
+</html>

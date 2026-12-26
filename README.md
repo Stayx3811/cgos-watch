@@ -1,0 +1,99 @@
+# cgos-watch
+
+[![Tests](https://github.com/Stayx3811/cgos-watch/actions/workflows/tests.yml/badge.svg)](https://github.com/Stayx3811/cgos-watch/actions/workflows/tests.yml)
+
+Surveille les offres vacances du C.G.O.S et prévient quand une offre apparaît ou quand un prix baisse. Les séjours à prix réduit ont peu de places et partent vite : le programme relit les pages à votre place et envoie une alerte sur Discord, sur le téléphone ou par mail.
+
+Fonctionne sous Linux, macOS et Windows. Projet personnel, sans lien avec le C.G.O.S.
+
+![Tableau de bord : chiffres clés, liste des offres et rubriques surveillées](docs/tableau.webp)
+
+## Lancer
+
+Il faut [Python 3.11](https://www.python.org/downloads/) ou plus récent.
+
+```sh
+git clone https://github.com/Stayx3811/cgos-watch.git
+cd cgos-watch
+```
+
+| Système | Démonstration, sans compte | Votre compte |
+|---|---|---|
+| Linux | `./lancer.sh --demo` | `./lancer.sh` |
+| macOS | `./lancer.sh --demo` | `./lancer.sh`, ou double-clic sur `lancer.command` |
+| Windows | `lancer.bat --demo` | `lancer.bat`, ou double-clic dessus |
+
+La page s'ouvre sur `http://127.0.0.1:8770/`. Ctrl+C dans le terminal arrête tout.
+
+La démonstration démarre un faux site sur votre ordinateur, avec un formulaire de connexion et des offres inventées. Le programme s'y connecte de la même façon que sur le vrai.
+
+Le premier lancement crée un dossier `.venv` avec deux dépendances, `requests` et `beautifulsoup4`, puis les fichiers `.env` et `config.toml`. Pour désinstaller, supprimez le dossier.
+
+## Utiliser avec son compte
+
+1. Remplissez `CGOS_NUMERO_USAGER` et `CGOS_CODE_PIN` dans `.env`. Le code est le « code d'accès prestataires », à créer sur l'espace agent ; ce n'est pas le mot de passe de cet espace.
+2. Relancez le programme.
+3. Dans votre navigateur, connectez-vous à [vacances.cgos.info](https://vacances.cgos.info), choisissez une rubrique et réglez les filtres.
+4. Copiez l'adresse complète de la page de résultats dans « Rubriques ». Les filtres sont dans l'adresse : seules les offres correspondantes seront suivies.
+5. Cliquez sur « Surveiller ».
+
+La première lecture d'une rubrique sert de référence et n'envoie aucune alerte. Ensuite, une offre inconnue ou un prix en baisse en déclenche une. Une hausse est enregistrée sans alerte.
+
+La réservation reste à faire vous-même, auprès de l'opérateur de tourisme : le programme ne réserve rien.
+
+## Alertes
+
+Dans `.env`, puis bouton « Tester » dans la page :
+
+| Canal | À remplir |
+|---|---|
+| Discord | `DISCORD_WEBHOOK_URL`, créé dans Paramètres du salon > Intégrations > Webhooks |
+| Téléphone | `NTFY_URL`, l'adresse d'un sujet [ntfy](https://ntfy.sh) au nom long et imprévisible |
+| Mail | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_TO` |
+
+## Ménager le site et son compte
+
+- un seul essai de connexion : si le site refuse, le programme s'arrête et attend que vous cliquiez sur « Réessayer », car répéter un mauvais code peut bloquer un compte
+- la session est gardée d'un lancement à l'autre, pour ne pas se reconnecter à chaque fois
+- une page à la fois, 5 minutes au minimum entre deux lectures d'une rubrique, et 30 minutes la nuit
+- si le site répond qu'il est saturé, l'attente double à chaque fois ; après 5 échecs de suite, la surveillance s'arrête et vous prévient
+
+Les horaires se règlent dans `config.toml`. Vérifiez que les conditions d'utilisation du site permettent cet usage.
+
+## Démarrage automatique
+
+`services/cgos-watch.service` sous Linux, `services/cgos-watch.plist` sous macOS, avec le mode d'emploi en tête de fichier. Sous Windows, dans le dossier du projet :
+
+```bat
+schtasks /Create /TN cgos-watch /SC ONLOGON /TR "\"%CD%\lancer.bat\" --sans-navigateur --auto"
+```
+
+## Données
+
+Tout reste sur votre ordinateur : les identifiants dans `.env`, les offres et la session dans `data/`. Git ignore ces fichiers. La page n'écoute que sur la machine et refuse les requêtes venant d'un autre site ouvert dans le navigateur.
+
+## Limites
+
+Le programme reconnaît les offres à leurs liens et cherche le prix dans le texte autour. Si le site change de présentation, une rubrique affichera « aucune offre reconnue » : ouvrez un ticket en décrivant la page, sans y joindre vos identifiants.
+
+## Développement
+
+```sh
+.venv/bin/python -m unittest discover -s tests
+```
+
+GitHub rejoue les tests sous Linux, macOS et Windows avec Python 3.11 et 3.13, puis démarre le vrai lanceur de chaque système.
+
+```text
+cgos/site.py       connexion, lecture des pages, reconnaissance des offres
+cgos/robot.py      quand lire quoi, et quand s'arrêter
+cgos/suivi.py      offres et prix, dans une base SQLite
+cgos/alertes.py    Discord, ntfy, mail
+cgos/demo.py       le faux site
+cgos/tableau.py    serveur local de la page
+web/               la page
+```
+
+## Licence
+
+Code sous licence [MIT](LICENSE). Polices sous licence OFL et icônes Lucide sous licence ISC, voir `web/licences/`.

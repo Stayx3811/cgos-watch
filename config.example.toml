@@ -1,0 +1,16 @@
+# Copié en config.toml au premier lancement. Les identifiants vont dans .env.
+
+[rythme]
+de = "07:00"          # plage normale, à l'heure de votre ordinateur
+a = "23:00"
+nuit_minutes = 30     # attente minimale entre deux lectures la nuit
+pages = 1             # pages lues par rubrique ; la première suffit en général
+
+# Rubriques de départ. Elles se gèrent ensuite dans le tableau de bord.
+# Connectez-vous au site avec votre navigateur, réglez les filtres, puis copiez
+# l'adresse complète de la page de résultats : les filtres sont dedans.
+#
+# [[rubriques]]
+# nom = "Prix réduits"
+# url = "/recherche/offre-selectionne?produit=..."
+# minutes = 5

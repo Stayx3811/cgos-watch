@@ -1,0 +1,164 @@
+"""La surveillance : quand lire quelle rubrique, et quand s'arrêter."""
+from __future__ import annotations
+
+import logging
+import random
+import threading
+import time
+from datetime import datetime, time as heure
+
+import requests
+
+from . import alertes
+from .site import ConnexionRefusee, Ralentir, Session, extraire, page_n
+from .suivi import Suivi
+
+log = logging.getLogger("cgos")
+ERREURS_MAX = 5
+
+
+def _heure(texte: str, defaut: heure) -> heure:
+    try:
+        return heure.fromisoformat(str(texte))
+    except ValueError:
+        return defaut
+
+
+class Robot:
+    def __init__(self, suivi: Suivi, ouvrir, rythme: dict | None = None, *, pause: float = 2.0, avertir: bool = True):
+        """ouvrir : fonction qui crée la session au site, dans le fil du robot."""
+        r = rythme or {}
+        self.suivi, self.ouvrir, self.pause, self.avertir = suivi, ouvrir, pause, avertir
+        self.debut, self.fin = _heure(r.get("de", "07:00"), heure(7)), _heure(r.get("a", "23:00"), heure(23))
+        self.nuit = max(5, int(r.get("nuit_minutes", 30))) * 60
+        self.pages = max(1, min(10, int(r.get("pages", 1))))
+        self.acceleration = 1.0
+        self.actif = self.en_cours = self.bloque = False
+        self.erreur = ""
+        self.dernier: float | None = None
+        self.prochain: float | None = None
+        self._echeances: dict[str, float] = {}
+        self._reveil, self._verrou = threading.Event(), threading.Lock()
+        self._fil: threading.Thread | None = None
+
+    # --- Commandes --------------------------------------------------------
+
+    def demarrer(self, *, boucle: bool = True) -> None:
+        with self._verrou:
+            if boucle:
+                self.actif = True
+            self._echeances.clear()
+            if self._fil and self._fil.is_alive():
+                self._reveil.set()
+                return
+            self.erreur, self.bloque = "", False
+            self._fil = threading.Thread(target=self._tourner, name="robot", daemon=True)
+            self._fil.start()
+
+    def arreter(self) -> None:
+        self.actif, self.prochain = False, None
+        self._reveil.set()
+
+    def attendre(self, delai: float) -> None:
+        if self._fil:
+            self._fil.join(delai)
+
+    # --- Boucle -----------------------------------------------------------
+
+    def de_jour(self) -> bool:
+        t = datetime.now().time()
+        return self.debut <= t <= self.fin if self.debut <= self.fin else t >= self.debut or t <= self.fin
+
+    def _tourner(self) -> None:
+        session = self.ouvrir()
+        echecs = 0
+        try:
+            while True:
+                rubriques = self.suivi.rubriques()
+                dues = [r for r in rubriques if time.time() >= self._echeances.get(r["nom"], 0)]
+                self.en_cours = bool(dues)
+                for i, r in enumerate(dues):
+                    if i:
+                        self._reveil.wait(random.uniform(1, 2) * self.pause)
+                    attente = r["minutes"] * 60 if self.de_jour() else max(r["minutes"] * 60, self.nuit)
+                    # Un rythme trop régulier surcharge le site aux heures pile.
+                    self._echeances[r["nom"]] = time.time() + attente * random.uniform(0.7, 1.3) / self.acceleration
+                    try:
+                        self.passer(session, r)
+                        echecs, self.erreur = 0, ""
+                    except ConnexionRefusee as e:
+                        self._stopper(str(e))
+                        self.bloque = True
+                        return
+                    except (Ralentir, requests.RequestException) as e:
+                        echecs += 1
+                        self.erreur = (f"Le site demande de ralentir ({e})." if isinstance(e, Ralentir)
+                                       else f"Site injoignable ({type(e).__name__}).")
+                        log.warning("%s : %s", r["nom"], self.erreur)
+                        self.suivi.noter(r["nom"], None, 0, self.erreur)
+                        if echecs >= ERREURS_MAX:
+                            self._stopper(f"{echecs} échecs de suite : surveillance arrêtée pour ne pas insister. {self.erreur}")
+                            return
+                        recul = time.time() + min(60 * 2 ** echecs, 3600) / self.acceleration
+                        for autre in rubriques:
+                            self._echeances[autre["nom"]] = max(recul, self._echeances.get(autre["nom"], 0))
+                        break
+                self.en_cours, self.dernier = False, time.time() if dues else self.dernier
+                if not self.actif:
+                    return
+                self.prochain = min((self._echeances[r["nom"]] for r in rubriques if r["nom"] in self._echeances), default=None)
+                self._reveil.wait(max(0.5, min(30, (self.prochain or time.time() + 30) - time.time())))
+                self._reveil.clear()
+                if not self.actif:
+                    return
+        except Exception as e:  # noqa: BLE001 - montrer la panne dans la page plutôt que disparaître
+            log.exception("surveillance interrompue")
+            self._stopper(f"Erreur inattendue : {type(e).__name__}.")
+        finally:
+            self.en_cours, self.prochain = False, None
+            session.fermer()
+
+    def _stopper(self, raison: str) -> None:
+        self.actif, self.erreur = False, raison
+        log.error(raison)
+        if self.avertir:
+            alertes.envoyer("Surveillance arrêtée", [("cgos-watch", raison, "")])
+
+    def passer(self, session: Session, rubrique: dict) -> tuple[int, int]:
+        """Lit une rubrique. Renvoie (nouvelles, baisses)."""
+        nom = rubrique["nom"]
+        # Tout est nouveau la première fois : ces offres servent de référence,
+        # sans alerte. C'est vrai pour chaque rubrique ajoutée ensuite.
+        reference = not self.suivi.connait(nom)
+        trouvees: dict = {}
+        for n in range(1, (max(self.pages, 5) if reference else self.pages) + 1):
+            if n > 1:
+                time.sleep(random.uniform(0.75, 1.75) * self.pause)
+            url = page_n(rubrique["url"], n)
+            html = session.lire(url)
+            if html is None:
+                if not trouvees:
+                    self.suivi.noter(nom, None, 0, "page inchangée")
+                    log.info("%s : page inchangée", nom)
+                    return 0, 0
+                break
+            fraiches = {o.cle: o for o in extraire(html, url) if o.cle not in trouvees}
+            if not fraiches:
+                break
+            trouvees.update(fraiches)
+
+        if not trouvees:
+            self.suivi.noter(nom, 0, 0, "aucune offre reconnue")
+            log.warning("%s : aucune offre reconnue, vérifiez l'adresse de la rubrique", nom)
+            return 0, 0
+        nouvelles, changees = self.suivi.comparer(nom, list(trouvees.values()), reference=reference)
+        if reference:
+            self.suivi.noter(nom, len(trouvees), 0, "première lecture")
+            log.info("%s : %s offres enregistrées comme référence", nom, len(trouvees))
+            return 0, 0
+        baisses = [(o, avant) for o, avant in changees if o.prix < avant]
+        self.suivi.noter(nom, len(trouvees), len(nouvelles), f"{len(baisses)} baisse{'s' if len(baisses) > 1 else ''}" if baisses else "")
+        log.info("%s : %s offres, %s nouvelle(s), %s baisse(s)", nom, len(trouvees), len(nouvelles), len(baisses))
+        if self.avertir:
+            alertes.offres(nom, nouvelles, baisses)
+        return len(nouvelles), len(baisses)
