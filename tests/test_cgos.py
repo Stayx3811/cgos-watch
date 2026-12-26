@@ -15,7 +15,7 @@ sys.path.insert(0, str(RACINE))
 
 from cgos.demo import CODE, NUMERO, RUBRIQUES, FauxSite  # noqa: E402
 from cgos.robot import Robot  # noqa: E402
-from cgos.site import ConnexionRefusee, Ralentir, Session, cle, extraire, nombre  # noqa: E402
+from cgos.site import ConnexionRefusee, Ralentir, Session, _motif, cle, extraire, nombre  # noqa: E402
 from cgos.suivi import Suivi  # noqa: E402
 from cgos.tableau import charger_env, construire, lire_config  # noqa: E402
 
@@ -88,6 +88,16 @@ class Connexion(AvecSite):
                 self.session("faux").lire(self.url())
             self.assertIn("incorrect", str(e.exception))
         self.assertEqual(self.site.connexions, 1)
+
+    def test_motif_du_refus(self):
+        avant = "<p>Connexion</p><form><label>Numéro</label></form>"
+        for apres, attendu in (
+            (avant + '<p class="note">Votre code est expiré.</p>', "Votre code est expiré."),   # bloc inconnu
+            (avant + '<div class="alert"> Compte  bloqué </div><p>Autre</p>', "Compte  bloqué"),
+            (avant + "<script>var x = 'caché'</script>", ""),
+            (avant, ""),
+        ):
+            self.assertEqual(_motif(avant, apres), attendu)
 
     def test_identifiants_vides(self):
         with self.assertRaises(ConnexionRefusee):

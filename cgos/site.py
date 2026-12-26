@@ -146,6 +146,25 @@ def page_n(url: str, n: int) -> str:
 
 # --- Session --------------------------------------------------------------
 
+def _motif(avant: str, apres: str) -> str:
+    """Message affiché par le site après un refus.
+
+    On cherche les blocs d'erreur habituels, puis le texte apparu depuis
+    l'affichage du formulaire : le site n'utilise pas toujours les mêmes blocs.
+    """
+    soupe = BeautifulSoup(apres, "html.parser")
+    for bloc in soupe.select(".invalid-feedback, .alert, .error, .text-danger, [role=alert]"):
+        if texte := bloc.get_text(" ", strip=True):
+            return texte[:200]
+    def lignes(html: str) -> list[str]:
+        page = BeautifulSoup(html, "html.parser")
+        for inutile in page(["script", "style", "noscript"]):
+            inutile.decompose()
+        return [re.sub(r"\s+", " ", x) for x in page.stripped_strings]
+    connues = set(lignes(avant))
+    return " ".join(x for x in lignes(apres) if x not in connues)[:200]
+
+
 class Session:
     def __init__(self, numero: str, code: str, dossier: Path, *, site: str = SITE):
         self.site, self.numero, self.code = site.rstrip("/"), numero, code
@@ -203,9 +222,9 @@ class Session:
         if reponse.status_code >= 500 or reponse.status_code == 429:
             raise Ralentir(f"HTTP {reponse.status_code} à la connexion")
         if reponse.status_code >= 400 or self._sur_connexion(reponse.url):
-            soupe = BeautifulSoup(reponse.text, "html.parser")
-            motif = next((e.get_text(" ", strip=True)[:200] for e in soupe.select(".invalid-feedback, .alert, .error")
-                          if e.get_text(strip=True)), f"HTTP {reponse.status_code}")
+            motif = _motif(page.text, reponse.text) or (
+                "aucune raison donnée. Essayez les mêmes identifiants dans votre navigateur."
+                if reponse.status_code < 400 else f"HTTP {reponse.status_code}")
             self.verrou.parent.mkdir(parents=True, exist_ok=True)
             self.verrou.write_text(f"Connexion refusée par le site : {motif}", encoding="utf-8")
             raise ConnexionRefusee(self.verrou.read_text(encoding="utf-8"))

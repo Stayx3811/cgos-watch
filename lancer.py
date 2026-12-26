@@ -64,6 +64,8 @@ def preparer_configuration() -> None:
         source, destination = RACINE / modele, RACINE / cible
         if source.exists() and not destination.exists():
             shutil.copyfile(source, destination)
+            if modele.startswith(".env"):
+                destination.chmod(0o600)  # des identifiants : lisible par vous seul
             print(f"{cible} créé à partir de {modele}")
 
 
